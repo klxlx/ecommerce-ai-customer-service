@@ -24,9 +24,26 @@ if sys.platform == "win32":
 import pytest  # noqa: E402
 from httpx import ASGITransport, AsyncClient  # noqa: E402
 
+import app.core.resilience as resilience  # noqa: E402
 from app.core.config import Settings, get_settings  # noqa: E402
 from app.db.session import create_session_factory  # noqa: E402
 from app.main import create_app  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _reset_provider_circuit_breakers():
+    """Keep breaker state from leaking between tests.
+
+    ``app.core.resilience`` keeps one circuit per provider in a module-level
+    dict. A test that trips the failure threshold leaves the breaker open for
+    the cooldown window, so unrelated tests running later in the same process
+    fail with ``ProviderCircuitOpenError`` even though they never caused the
+    failure. Clear the accumulated state before and after every test; the
+    breaker's threshold, cooldown and keys are left untouched.
+    """
+    resilience._circuits.clear()
+    yield
+    resilience._circuits.clear()
 
 
 @pytest.fixture(scope="session")
