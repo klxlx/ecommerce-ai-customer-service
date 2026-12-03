@@ -93,6 +93,11 @@ class Settings(BaseSettings):
     sentinel_max_context_chars: int = Field(
         default=6000, validation_alias="SENTINEL_MAX_CONTEXT_CHARS"
     )
+    # Deterministic promise layer (no model, no network). Kept as a switch so
+    # it can be turned off in one place if a rule misfires in production.
+    sentinel_deterministic_enabled: bool = Field(
+        default=True, validation_alias="SENTINEL_DETERMINISTIC_ENABLED"
+    )
 
     # Photo return intake. ``vision_provider`` is intentionally pluggable.
     vision_provider: str = Field(
