@@ -242,7 +242,7 @@ async def _keyword_fallback(
     if not hits:
         return RetrievalOutcome(
             retrieval_mode=RETRIEVAL_MODE_KEYWORD_ONLY,
-            degraded_reason=DEGRADE_REASON_NO_RESULT,
+            degraded_reason=reason,
         )
     ranked = [
         ChunkCandidate(

@@ -21,10 +21,14 @@ RETRIEVAL_AUDIT_KEY = "retrieval"
 
 
 def retrieval_audit(
-    retrieval_mode: str, degraded_reason: str = ""
-) -> dict[str, str]:
+    retrieval_mode: str, degraded_reason: str = "", *, empty: bool = False
+) -> dict[str, object]:
     """Audit block shared by the context manifest and the tool trace."""
-    return {"mode": retrieval_mode, "reason": degraded_reason}
+    return {
+        "mode": retrieval_mode,
+        "reason": degraded_reason,
+        "empty": empty,
+    }
 
 
 def attach_retrieval_audit(
@@ -32,6 +36,7 @@ def attach_retrieval_audit(
     *,
     retrieval_mode: str,
     degraded_reason: str = "",
+    empty: bool = False,
 ) -> dict[str, Any]:
     """Return a manifest copy carrying the retrieval audit block.
 
@@ -41,7 +46,7 @@ def attach_retrieval_audit(
     """
     enriched = dict(manifest or {})
     enriched[RETRIEVAL_AUDIT_KEY] = retrieval_audit(
-        retrieval_mode, degraded_reason
+        retrieval_mode, degraded_reason, empty=empty
     )
     return enriched
 

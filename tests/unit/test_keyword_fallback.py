@@ -205,9 +205,27 @@ async def test_vector_recall_exception_degrades_to_keyword_only(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_keyword_gap_is_auditable_and_differs_from_embedding_failure(
-    monkeypatch,
-):
+async def test_vector_failed_keyword_gap_keeps_vector_failed_reason(monkeypatch):
+    async def broken_recall(session, vector, kb_type, k):
+        raise RuntimeError("vector recall down")
+
+    _install(monkeypatch, vector=broken_recall, keyword=[])
+    result = await retrieve_parent_context(
+        None,
+        "退货规则是什么",
+        "policy",
+        _providers(_Embeddings(), _CountingReranker()),
+        recall_k=12,
+        rerank_k=RERANK_K,
+    )
+
+    assert result.is_empty is True
+    assert result.retrieval_mode == "keyword_only"
+    assert result.degraded_reason == "vector_failed"
+
+
+@pytest.mark.anyio
+async def test_degraded_keyword_gap_keeps_cause_and_empty_flag(monkeypatch):
     _, keyword_calls = _install(monkeypatch, keyword=[])
 
     gap = await retrieve_parent_context(
@@ -220,7 +238,7 @@ async def test_keyword_gap_is_auditable_and_differs_from_embedding_failure(
     )
     assert gap.is_empty is True
     assert gap.retrieval_mode == "keyword_only"
-    assert gap.degraded_reason == "no_result"
+    assert gap.degraded_reason == "embedding_failed"
 
     async def return_gap(*args, **kwargs):
         return gap
@@ -231,10 +249,15 @@ async def test_keyword_gap_is_auditable_and_differs_from_embedding_failure(
     assert gap_result["intent"] == "knowledge_gap"
     assert gap_result["handoff"]
     assert gap_result["tool_evidence"]["knowledge"]["status"] == "not_found"
-    assert gap_result["tool_evidence"]["knowledge"]["retrieval"] == {
+    degraded_audit = gap_result["tool_evidence"]["knowledge"]["retrieval"]
+    assert degraded_audit == {
         "mode": "keyword_only",
-        "reason": "no_result",
+        "reason": "embedding_failed",
+        "empty": True,
     }
+    assert "检索服务降级，未能完成语义检索" in gap_result["handoff"]["reason"]
+    assert "mode=keyword_only" in gap_result["handoff"]["reason"]
+    assert "reason=embedding_failed" in gap_result["handoff"]["reason"]
 
     # Same failure, but keyword recall finds something: the customer gets an
     # answer and the audit records the service failure instead of a gap.
@@ -258,12 +281,61 @@ async def test_keyword_gap_is_auditable_and_differs_from_embedding_failure(
     assert answered_result["tool_evidence"]["retrieval"] == {
         "mode": "keyword_only",
         "reason": "embedding_failed",
+        "empty": False,
     }
-    assert (
-        answered_result["tool_evidence"]["retrieval"]
-        != gap_result["tool_evidence"]["knowledge"]["retrieval"]
-    )
+    assert degraded_audit["empty"] is True
+    assert answered_result["tool_evidence"]["retrieval"]["empty"] is False
     assert keyword_calls
+
+
+@pytest.mark.anyio
+async def test_pure_knowledge_gap_is_no_result_and_keeps_original_handoff_reason(
+    monkeypatch,
+):
+    async def empty_vector(session, vector, kb_type, k):
+        return []
+
+    _install(monkeypatch, vector=empty_vector)
+    gap = await retrieve_parent_context(
+        None,
+        "退货规则是什么",
+        "policy",
+        _providers(_Embeddings(), _CountingReranker()),
+        recall_k=12,
+        rerank_k=RERANK_K,
+    )
+
+    assert gap.is_empty is True
+    assert gap.retrieval_mode == "hybrid"
+    assert gap.degraded_reason == "no_result"
+
+    async def return_gap(*args, **kwargs):
+        return gap
+
+    monkeypatch.setattr(nodes, "retrieve_knowledge", return_gap)
+    pure_result = await nodes.knowledge_node(_state(intent="policy_knowledge"))
+
+    assert pure_result["intent"] == "knowledge_gap"
+    assert pure_result["handoff"]
+    pure_audit = pure_result["tool_evidence"]["knowledge"]["retrieval"]
+    assert pure_audit == {
+        "mode": "hybrid",
+        "reason": "no_result",
+        "empty": True,
+    }
+    assert pure_result["handoff"]["reason"] == "knowledge_unavailable"
+    assert "检索服务降级" not in pure_result["handoff"]["reason"]
+
+    # The degraded gap and the pure gap must be distinguishable on both axes.
+    assert pure_audit != {
+        "mode": "keyword_only",
+        "reason": "embedding_failed",
+        "empty": True,
+    }
+    assert pure_result["handoff"]["reason"] != (
+        "检索服务降级，未能完成语义检索（mode=keyword_only, "
+        "reason=embedding_failed）"
+    )
 
 
 @pytest.mark.anyio

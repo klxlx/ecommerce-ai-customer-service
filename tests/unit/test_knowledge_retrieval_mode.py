@@ -64,7 +64,7 @@ async def test_degraded_knowledge_answer_records_mode_without_handoff(monkeypatc
 
     result = await nodes.knowledge_node(_state(intent="policy_knowledge"))
 
-    expected = {"mode": "vector_only", "reason": "timeout"}
+    expected = {"mode": "vector_only", "reason": "timeout", "empty": False}
     assert result["tool_evidence"]["retrieval"] == expected
     assert result["context_manifest"]["retrieval"] == expected
     assert "handoff" not in result
@@ -81,10 +81,15 @@ async def test_normal_knowledge_answer_records_hybrid(monkeypatch):
 
     result = await nodes.knowledge_node(_state(intent="product_knowledge"))
 
-    assert result["tool_evidence"]["retrieval"] == {"mode": "hybrid", "reason": ""}
+    assert result["tool_evidence"]["retrieval"] == {
+        "mode": "hybrid",
+        "reason": "",
+        "empty": False,
+    }
     assert result["context_manifest"]["retrieval"] == {
         "mode": "hybrid",
         "reason": "",
+        "empty": False,
     }
 
 
@@ -97,7 +102,11 @@ def test_manifest_audit_keeps_existing_keys():
 
     assert enriched["purpose"] == "knowledge_answer"
     assert enriched["total_chars"] == 120
-    assert enriched["retrieval"] == {"mode": "vector_only", "reason": "exception"}
+    assert enriched["retrieval"] == {
+        "mode": "vector_only",
+        "reason": "exception",
+        "empty": False,
+    }
     assert "retrieval" not in manifest
 
 
@@ -106,4 +115,10 @@ def test_manifest_audit_works_without_context_engine():
         None, retrieval_mode="vector_only", degraded_reason="empty"
     )
 
-    assert enriched == {"retrieval": {"mode": "vector_only", "reason": "empty"}}
+    assert enriched == {
+        "retrieval": {
+            "mode": "vector_only",
+            "reason": "empty",
+            "empty": False,
+        }
+    }

@@ -44,7 +44,11 @@ from app.prompts.answer import (
 )
 from app.prompts.chitchat import build_chitchat_messages, build_chitchat_pack
 from app.prompts.tool_planner import build_tool_planner_messages
-from app.rag.retriever import RETRIEVAL_MODE_HYBRID
+from app.rag.retriever import (
+    DEGRADE_REASON_EMBEDDING_FAILED,
+    DEGRADE_REASON_VECTOR_FAILED,
+    RETRIEVAL_MODE_HYBRID,
+)
 from app.schemas.after_sales import AfterSaleFact
 from app.schemas.catalog import AmbiguousProduct, ProductFact
 from app.schemas.orders import OrderFact
@@ -77,6 +81,15 @@ KNOWLEDGE_GAP_REPLY = (
     "抱歉，我还暂时找不到与这个问题相关的内容，不过我已经列入我的学习内容里了。"
     "可以换个说法、补充具体的产品名或文档名称再问一次吗？"
 )
+
+KNOWLEDGE_GAP_HANDOFF_REASON = "knowledge_unavailable"
+RETRIEVAL_DEGRADED_HANDOFF_REASON = (
+    "检索服务降级，未能完成语义检索（mode={mode}, reason={reason}）"
+)
+_RETRIEVAL_DEGRADED_REASONS = {
+    DEGRADE_REASON_EMBEDDING_FAILED,
+    DEGRADE_REASON_VECTOR_FAILED,
+}
 
 CHITCHAT_FRIENDLY = (
     "您好，很高兴为您服务！您可以咨询商品信息、退换货规则，"
@@ -291,6 +304,7 @@ def _knowledge_unavailable(
     parent_ids: list[int] | None = None,
     retrieval_mode: str = "",
     degraded_reason: str = "",
+    empty: bool = False,
 ) -> dict:
     knowledge_evidence: dict[str, object] = {
         "kb_type": kb_type,
@@ -299,10 +313,14 @@ def _knowledge_unavailable(
     if parent_ids:
         knowledge_evidence["parent_ids"] = parent_ids
     if retrieval_mode or degraded_reason:
-        knowledge_evidence["retrieval"] = {
-            "mode": retrieval_mode,
-            "reason": degraded_reason,
-        }
+        knowledge_evidence["retrieval"] = retrieval_audit(
+            retrieval_mode, degraded_reason, empty=empty
+        )
+    handoff_reason = KNOWLEDGE_GAP_HANDOFF_REASON
+    if degraded_reason in _RETRIEVAL_DEGRADED_REASONS:
+        handoff_reason = RETRIEVAL_DEGRADED_HANDOFF_REASON.format(
+            mode=retrieval_mode, reason=degraded_reason
+        )
     tool_evidence = {
         **state.get("tool_evidence", {}),
         "knowledge": knowledge_evidence,
@@ -315,7 +333,7 @@ def _knowledge_unavailable(
         "answer": KNOWLEDGE_GAP_REPLY,
         "sources": [],
         "tool_evidence": tool_evidence,
-        "handoff": _build_handoff(handoff_state, "knowledge_unavailable"),
+        "handoff": _build_handoff(handoff_state, handoff_reason),
     }
 
 
@@ -581,6 +599,7 @@ async def knowledge_node(state: AgentState) -> dict:
             status="not_found",
             retrieval_mode=getattr(result, "retrieval_mode", ""),
             degraded_reason=getattr(result, "degraded_reason", ""),
+            empty=True,
         )
 
     retrieval_mode = getattr(result, "retrieval_mode", RETRIEVAL_MODE_HYBRID)

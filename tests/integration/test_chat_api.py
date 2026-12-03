@@ -1447,7 +1447,7 @@ async def test_degraded_retrieval_mode_reaches_agent_run_trace(
 
         run, _ = await _load_run_and_tool_call(body["trace_id"])
 
-    expected = {"mode": "vector_only", "reason": "timeout"}
+    expected = {"mode": "vector_only", "reason": "timeout", "empty": False}
     assert run.trace["tool_evidence"]["retrieval"] == expected
     assert run.trace["context"]["retrieval"] == expected
 
@@ -1516,3 +1516,94 @@ async def test_embedding_failure_never_uses_semantic_cache(db_session, monkeypat
         run.trace["tool_evidence"]["knowledge"]["retrieval"]["mode"]
         == "keyword_only"
     )
+
+
+async def _ticket_for_conversation(db_session, conversation_id: int):
+    result = await db_session.execute(
+        select(HandoffTicket).where(
+            HandoffTicket.conversation_id == conversation_id
+        )
+    )
+    return result.scalars().one()
+
+
+@pytest.mark.anyio
+async def test_degraded_gap_ticket_reason_names_the_service_failure(
+    db_session, monkeypatch
+):
+    await create_user(db_session, "degraded-gap-ticket")
+    container = Container(
+        chat=ScriptedChat(
+            {"退货": {"intent": "policy_knowledge", "slots": {}}}
+        ),
+        providers=Providers(
+            embeddings=_DownEmbeddings(), rerank=FakeReranker()
+        ),
+        settings=get_settings(),
+    )
+
+    async with await _build_client(container) as client:
+        token = await _login(client, "degraded-gap-ticket")
+        conversation = (
+            await client.post(
+                "/api/conversations", json={}, headers=_auth(token)
+            )
+        ).json()
+        resp = await client.post(
+            f"/api/conversations/{conversation['id']}/messages",
+            json={"content": "退货规则是什么？"},
+            headers=_auth(token),
+        )
+        assert resp.status_code == 200
+
+    ticket = await _ticket_for_conversation(db_session, conversation["id"])
+    assert ticket.kind == "knowledge_gap"
+    assert "检索服务降级，未能完成语义检索" in ticket.evidence["handoff_reason"]
+    assert "mode=keyword_only" in ticket.evidence["handoff_reason"]
+    assert "reason=embedding_failed" in ticket.evidence["handoff_reason"]
+    assert ticket.evidence["tool"]["knowledge"]["retrieval"] == {
+        "mode": "keyword_only",
+        "reason": "embedding_failed",
+        "empty": True,
+    }
+
+
+@pytest.mark.anyio
+async def test_pure_gap_ticket_reason_keeps_knowledge_gap_wording(
+    db_session, monkeypatch
+):
+    await create_user(db_session, "pure-gap-ticket")
+
+    async def empty_retrieve(*args, **kwargs):
+        return RetrievalOutcome(
+            retrieval_mode="hybrid", degraded_reason="no_result"
+        )
+
+    monkeypatch.setattr(nodes, "retrieve_knowledge", empty_retrieve)
+    container = _make_container(
+        ScriptedChat({"积分": {"intent": "policy_knowledge", "slots": {}}})
+    )
+
+    async with await _build_client(container) as client:
+        token = await _login(client, "pure-gap-ticket")
+        conversation = (
+            await client.post(
+                "/api/conversations", json={}, headers=_auth(token)
+            )
+        ).json()
+        resp = await client.post(
+            f"/api/conversations/{conversation['id']}/messages",
+            json={"content": "会员积分规则是什么？"},
+            headers=_auth(token),
+        )
+        assert resp.status_code == 200
+
+    ticket = await _ticket_for_conversation(db_session, conversation["id"])
+    assert ticket.kind == "knowledge_gap"
+    assert ticket.evidence["handoff_reason"] == "knowledge_unavailable"
+    assert "检索服务降级" not in ticket.evidence["handoff_reason"]
+    assert ticket.evidence["tool"]["knowledge"]["retrieval"] == {
+        "mode": "hybrid",
+        "reason": "no_result",
+        "empty": True,
+    }

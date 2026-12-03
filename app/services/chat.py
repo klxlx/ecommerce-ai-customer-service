@@ -443,6 +443,10 @@ async def _persist_result(
                     await session.flush()
                 elif kind == "knowledge_gap":
                     ticket.business_status = "待补全"
+                    ticket.evidence = {
+                        **(ticket.evidence or {}),
+                        "handoff_reason": reason,
+                    }
                     await session.flush()
                 ticket_policy = {
                     "action": "reused" if ticket_result.duplicate else "created",
