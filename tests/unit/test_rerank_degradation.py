@@ -108,6 +108,9 @@ def _install_repos(monkeypatch, recalled, parents, sources) -> None:
     async def vector_recall(session, vector, kb_type, k):
         return recalled[:k]
 
+    async def keyword_recall(session, query, kb_type, k):
+        return recalled[:3]
+
     async def get_parents_by_ids(session, ids):
         return {pid: parents[pid] for pid in ids if pid in parents}
 
@@ -118,6 +121,7 @@ def _install_repos(monkeypatch, recalled, parents, sources) -> None:
         return {}
 
     monkeypatch.setattr(retriever.rag_repo, "vector_recall", vector_recall)
+    monkeypatch.setattr(retriever.rag_repo, "keyword_recall", keyword_recall)
     monkeypatch.setattr(retriever.rag_repo, "get_parents_by_ids", get_parents_by_ids)
     monkeypatch.setattr(retriever.rag_repo, "get_sources_by_ids", get_sources_by_ids)
     monkeypatch.setattr(retriever.rag_repo, "get_versions_by_ids", get_versions_by_ids)
@@ -224,29 +228,39 @@ async def test_normal_rerank_keeps_mode_and_order(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_vector_recall_failure_still_propagates(monkeypatch):
+async def test_vector_recall_failure_degrades_to_keyword_only(monkeypatch):
+    chunks, parents, sources, recalled = _world()
+
     async def broken_recall(session, vector, kb_type, k):
         raise RuntimeError("vector recall down")
 
+    _install_repos(monkeypatch, recalled, parents, sources)
     monkeypatch.setattr(retriever.rag_repo, "vector_recall", broken_recall)
+    reranker = _ExplodingReranker()
 
-    with pytest.raises(RuntimeError, match="vector recall down"):
-        await retrieve_parent_context(
-            None, "查询", "policy", _providers(_ExplodingReranker())
-        )
+    result = await retrieve_parent_context(
+        None, "查询", "policy", _providers(reranker)
+    )
+
+    assert result.retrieval_mode == "keyword_only"
+    assert result.degraded_reason == "vector_failed"
+    assert result.parent_ids == [100, 101, 102]
 
 
 @pytest.mark.anyio
-async def test_embedding_failure_still_propagates(monkeypatch):
+async def test_embedding_failure_degrades_to_keyword_only(monkeypatch):
     chunks, parents, sources, recalled = _world()
     _install_repos(monkeypatch, recalled, parents, sources)
 
-    with pytest.raises(RuntimeError, match="embedding backend down"):
-        await retrieve_parent_context(
-            None,
-            "查询",
-            "policy",
-            Providers(
-                embeddings=_ExplodingEmbeddings(), rerank=_ExplodingReranker()
-            ),
-        )
+    result = await retrieve_parent_context(
+        None,
+        "查询",
+        "policy",
+        Providers(
+            embeddings=_ExplodingEmbeddings(), rerank=_ExplodingReranker()
+        ),
+    )
+
+    assert result.retrieval_mode == "keyword_only"
+    assert result.degraded_reason == "embedding_failed"
+    assert result.parent_ids == [100, 101, 102]

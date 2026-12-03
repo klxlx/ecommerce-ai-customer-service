@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 
 import pytest
 import sqlalchemy as sa
@@ -14,6 +15,7 @@ from app.db.models import (
     KnowledgeParent,
     KnowledgeSource,
 )
+from app.db.repositories.rag import keyword_recall
 from app.rag.rerank import RerankHit
 from app.rag.retriever import Providers, retrieve_parent_context
 from tests.fakes import FakeReranker, QueryVectorEmbeddings
@@ -492,4 +494,96 @@ async def test_short_rerank_degrades_to_vector_order(db_session):
     # The single rerank hit pointed at the last chunk; degradation must not
     # promote it, because partial rerank output is never mixed with vectors.
     assert result.parent_ids == parent_ids[:5]
+
+
+async def _seed_chunks(db_session, prefix: str, kb_type: str, contents):
+    document, source = await _create_document(
+        db_session,
+        source_key=prefix,
+        title=f"{prefix}资料",
+        kb_type=kb_type,
+        source_uri=f"p/{prefix}.md",
+    )
+    _, parent = await _add_version(
+        db_session,
+        document,
+        source,
+        version_number=1,
+        status="published",
+        checksum=f"{len(contents):064x}",
+        pdf_file=f"{prefix}.md",
+        page_start=1,
+        page_end=1,
+        section_path=f"{prefix}章节",
+        parent_content=f"{prefix}父块",
+        child_contents=list(contents),
+        embedding=vec(0),
+        make_current=True,
+    )
+    await db_session.commit()
+    return parent
+
+
+@pytest.mark.anyio
+async def test_keyword_recall_filters_kb_type_and_orders_by_hits(db_session):
+    parent = await _seed_chunks(
+        db_session,
+        "keyword-order",
+        "policy",
+        [
+            "退货规则如下。",
+            "仅支持退货。",
+            "退货政策说明。",
+            "规则",
+            "无关的发票说明。",
+        ],
+    )
+    await _seed_chunks(db_session, "keyword-other-type", "product", ["退货规则"])
+
+    rows = (await db_session.execute(sa.select(KnowledgeChunk))).scalars().all()
+    ids = {chunk.content: chunk.id for chunk in rows}
+    hits = await keyword_recall(db_session, "退货规则是什么", "policy", k=10)
+
+    contents = [chunk.content for chunk, _ in hits]
+    assert "退货规则" not in contents
+    assert contents[0] == "退货规则如下。"
+    assert contents[1:] == ["仅支持退货。", "退货政策说明。", "规则"]
+    assert hits[0][1] > hits[1][1]
+    assert hits[1][1] == hits[2][1] == hits[3][1]
+    assert [chunk.id for chunk, _ in hits[1:]] == sorted(
+        ids[content] for content in ("仅支持退货。", "退货政策说明。", "规则")
+    )
+    assert all(chunk.parent_id == parent.id for chunk, _ in hits)
+
+
+@pytest.mark.anyio
+async def test_keyword_recall_empty_query_and_stopwords(db_session):
+    await _seed_chunks(db_session, "keyword-empty", "policy", ["退货规则"])
+
+    assert await keyword_recall(db_session, "", "policy") == []
+    assert await keyword_recall(db_session, "   ", "policy") == []
+    assert await keyword_recall(db_session, "请问", "policy") == []
+
+
+def _policy_paragraphs() -> list[str]:
+    root = Path(__file__).resolve().parents[2] / "data" / "knowledge" / "policies"
+    paragraphs: list[str] = []
+    for path in sorted(root.glob("*.md")):
+        for block in path.read_text(encoding="utf-8").split("\n\n"):
+            text = block.strip()
+            if text and not text.startswith("#"):
+                paragraphs.append(text)
+    return paragraphs
+
+
+@pytest.mark.anyio
+async def test_keyword_recall_smoke_five_real_questions(db_session):
+    paragraphs = _policy_paragraphs()
+    assert len(paragraphs) >= 10
+    await _seed_chunks(db_session, "keyword-smoke", "policy", paragraphs)
+
+    questions = ["退货规则", "发货时间", "退款到账", "保修期限", "运费"]
+    for question in questions:
+        hits = await keyword_recall(db_session, question, "policy", k=5)
+        assert hits, f"keyword recall found nothing for {question}"
 

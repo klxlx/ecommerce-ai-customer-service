@@ -26,10 +26,14 @@ MAX_CONTEXT_CHARS = 12_000
 
 RETRIEVAL_MODE_HYBRID = "hybrid"
 RETRIEVAL_MODE_VECTOR_ONLY = "vector_only"
+RETRIEVAL_MODE_KEYWORD_ONLY = "keyword_only"
 
 DEGRADE_REASON_EXCEPTION = "exception"
 DEGRADE_REASON_TIMEOUT = "timeout"
 DEGRADE_REASON_EMPTY = "empty"
+DEGRADE_REASON_EMBEDDING_FAILED = "embedding_failed"
+DEGRADE_REASON_VECTOR_FAILED = "vector_failed"
+DEGRADE_REASON_NO_RESULT = "no_result"
 
 RERANK_DEGRADED_METRIC = "rag.rerank.degraded.total"
 
@@ -214,6 +218,79 @@ async def _rerank_candidates(
     return ranked, ""
 
 
+async def _keyword_fallback(
+    session: AsyncSession,
+    query: str,
+    kb_type: str,
+    *,
+    reason: str,
+    k: int,
+    max_context_chars: int,
+    started_at: float,
+) -> RetrievalOutcome:
+    """Answer from literal keyword recall when the vector path is unusable."""
+    hits = await rag_repo.keyword_recall(session, query, kb_type, k)
+    elapsed_ms = (time.monotonic() - started_at) * 1000
+    logger.warning(
+        "retrieval degraded to keyword_only: reason=%s terms=%d hits=%d "
+        "elapsed_ms=%.1f",
+        reason,
+        len(rag_repo.keyword_terms(query)),
+        len(hits),
+        elapsed_ms,
+    )
+    if not hits:
+        return RetrievalOutcome(
+            retrieval_mode=RETRIEVAL_MODE_KEYWORD_ONLY,
+            degraded_reason=DEGRADE_REASON_NO_RESULT,
+        )
+    ranked = [
+        ChunkCandidate(
+            chunk_id=chunk.id,
+            parent_id=chunk.parent_id,
+            content=chunk.content,
+            score=score,
+        )
+        for chunk, score in hits
+    ]
+    return await _expand_ranked(
+        session,
+        ranked,
+        max_context_chars=max_context_chars,
+        retrieval_mode=RETRIEVAL_MODE_KEYWORD_ONLY,
+        degraded_reason=reason,
+    )
+
+
+async def _expand_ranked(
+    session: AsyncSession,
+    ranked: list[ChunkCandidate],
+    *,
+    max_context_chars: int,
+    retrieval_mode: str,
+    degraded_reason: str,
+) -> RetrievalOutcome:
+    parent_ids = [c.parent_id for c in ranked]
+    parents = await rag_repo.get_parents_by_ids(session, parent_ids)
+    source_ids = [p.source_id for p in parents.values()]
+    sources = await rag_repo.get_sources_by_ids(session, source_ids)
+    version_ids = [
+        p.document_version_id
+        for p in parents.values()
+        if p.document_version_id is not None
+    ]
+    versions = await rag_repo.get_versions_by_ids(session, version_ids)
+    return expand_parents(
+        ranked,
+        parents,
+        sources,
+        versions,
+        max_context_chars=max_context_chars,
+        retrieval_mode=retrieval_mode,
+        degraded_reason=degraded_reason,
+    )
+
+
 async def retrieve_parent_context(
     session: AsyncSession,
     query: str,
@@ -225,14 +302,52 @@ async def retrieve_parent_context(
 ) -> RetrievalOutcome:
     """Run the full online retrieval pipeline for ``query`` against ``kb_type``.
 
-    Rerank is best-effort: its failure degrades this query to vector order
-    (``vector_only``) instead of failing the answer. Recall and embedding
-    failures are not caught here and keep propagating to the caller.
+    Embedding and vector failures degrade this query to literal keyword recall
+    (``keyword_only``) instead of failing the answer. Rerank failures degrade to
+    vector order (``vector_only``). Keyword recall failures are not caught: a
+    broken database still surfaces as a retrieval failure, not a knowledge gap.
     """
-    vector = await providers.embeddings.embed_query(query)
-    recalled = await rag_repo.vector_recall(session, vector, kb_type, recall_k)
+    started_at = time.monotonic()
+    try:
+        vector = await providers.embeddings.embed_query(query)
+    except (ProviderTimeoutError, TimeoutError):
+        return await _keyword_fallback(
+            session,
+            query,
+            kb_type,
+            reason=DEGRADE_REASON_EMBEDDING_FAILED,
+            k=rerank_k,
+            max_context_chars=max_context_chars,
+            started_at=started_at,
+        )
+    except Exception:  # noqa: BLE001 - any embedding failure uses keyword recall
+        return await _keyword_fallback(
+            session,
+            query,
+            kb_type,
+            reason=DEGRADE_REASON_EMBEDDING_FAILED,
+            k=rerank_k,
+            max_context_chars=max_context_chars,
+            started_at=started_at,
+        )
+
+    try:
+        recalled = await rag_repo.vector_recall(session, vector, kb_type, recall_k)
+    except Exception:  # noqa: BLE001 - vector recall failure uses keyword recall
+        return await _keyword_fallback(
+            session,
+            query,
+            kb_type,
+            reason=DEGRADE_REASON_VECTOR_FAILED,
+            k=rerank_k,
+            max_context_chars=max_context_chars,
+            started_at=started_at,
+        )
     if not recalled:
-        return RetrievalOutcome()
+        return RetrievalOutcome(
+            retrieval_mode=RETRIEVAL_MODE_HYBRID,
+            degraded_reason=DEGRADE_REASON_NO_RESULT,
+        )
 
     candidates = [
         ChunkCandidate(chunk_id=chunk.id, parent_id=chunk.parent_id, content=chunk.content, score=score)
@@ -245,23 +360,9 @@ async def retrieve_parent_context(
     retrieval_mode = (
         RETRIEVAL_MODE_VECTOR_ONLY if degraded_reason else RETRIEVAL_MODE_HYBRID
     )
-
-    parent_ids = [c.parent_id for c in ranked]
-    parents = await rag_repo.get_parents_by_ids(session, parent_ids)
-    source_ids = [p.source_id for p in parents.values()]
-    sources = await rag_repo.get_sources_by_ids(session, source_ids)
-    version_ids = [
-        p.document_version_id
-        for p in parents.values()
-        if p.document_version_id is not None
-    ]
-    versions = await rag_repo.get_versions_by_ids(session, version_ids)
-
-    return expand_parents(
+    return await _expand_ranked(
+        session,
         ranked,
-        parents,
-        sources,
-        versions,
         max_context_chars=max_context_chars,
         retrieval_mode=retrieval_mode,
         degraded_reason=degraded_reason,

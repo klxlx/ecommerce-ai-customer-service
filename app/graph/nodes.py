@@ -289,6 +289,8 @@ def _knowledge_unavailable(
     kb_type: str,
     status: str,
     parent_ids: list[int] | None = None,
+    retrieval_mode: str = "",
+    degraded_reason: str = "",
 ) -> dict:
     knowledge_evidence: dict[str, object] = {
         "kb_type": kb_type,
@@ -296,6 +298,11 @@ def _knowledge_unavailable(
     }
     if parent_ids:
         knowledge_evidence["parent_ids"] = parent_ids
+    if retrieval_mode or degraded_reason:
+        knowledge_evidence["retrieval"] = {
+            "mode": retrieval_mode,
+            "reason": degraded_reason,
+        }
     tool_evidence = {
         **state.get("tool_evidence", {}),
         "knowledge": knowledge_evidence,
@@ -572,6 +579,8 @@ async def knowledge_node(state: AgentState) -> dict:
             state,
             kb_type=kb_type,
             status="not_found",
+            retrieval_mode=getattr(result, "retrieval_mode", ""),
+            degraded_reason=getattr(result, "degraded_reason", ""),
         )
 
     retrieval_mode = getattr(result, "retrieval_mode", RETRIEVAL_MODE_HYBRID)

@@ -21,12 +21,14 @@ from app.db.models import (
     HandoffTicket,
     ToolCallLog,
 )
+from app.db.repositories import semantic_cache as cache_repo
 from app.db.session import create_session_factory
 from app.graph.builder import Container
 from app.graph import nodes
 from app.main import create_app
 from app.rag.retriever import Providers, RetrievalOutcome
 from app.schemas.knowledge import RetrievalResult, SourceCitation
+from app.services import semantic_cache as semantic_cache_service
 from tests.fakes import FakeEmbeddings, FakeReranker
 from tests.helpers import create_after_sale, create_order, create_product, create_user
 
@@ -1448,3 +1450,69 @@ async def test_degraded_retrieval_mode_reaches_agent_run_trace(
     expected = {"mode": "vector_only", "reason": "timeout"}
     assert run.trace["tool_evidence"]["retrieval"] == expected
     assert run.trace["context"]["retrieval"] == expected
+
+
+class _DownEmbeddings:
+    async def embed_query(self, text: str) -> list[float]:
+        raise RuntimeError("embedding backend down")
+
+    async def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        raise RuntimeError("embedding backend down")
+
+
+@pytest.mark.anyio
+async def test_embedding_failure_never_uses_semantic_cache(db_session, monkeypatch):
+    await create_user(db_session, "cache-embedding-down")
+    await cache_repo.upsert(
+        db_session,
+        question="退货规则是什么？",
+        question_norm="退货规则是什么",
+        kb_type="policy",
+        answer="这是缓存里的旧答案",
+        sources=[],
+        embedding=[0.0] * 1024,
+    )
+    await db_session.commit()
+
+    search_calls: list[object] = []
+
+    async def spy_search(*args, **kwargs):
+        search_calls.append(args)
+        raise AssertionError("cache search must not run when embedding is down")
+
+    monkeypatch.setattr(
+        semantic_cache_service.cache_repo, "search", spy_search
+    )
+    container = Container(
+        chat=ScriptedChat(
+            {"退货": {"intent": "policy_knowledge", "slots": {}}}
+        ),
+        providers=Providers(
+            embeddings=_DownEmbeddings(), rerank=FakeReranker()
+        ),
+        settings=get_settings(),
+    )
+
+    async with await _build_client(container) as client:
+        token = await _login(client, "cache-embedding-down")
+        conversation = (
+            await client.post(
+                "/api/conversations", json={}, headers=_auth(token)
+            )
+        ).json()
+        resp = await client.post(
+            f"/api/conversations/{conversation['id']}/messages",
+            json={"content": "退货规则是什么？"},
+            headers=_auth(token),
+        )
+        body = resp.json()
+        assert resp.status_code == 200
+        run, _ = await _load_run_and_tool_call(body["trace_id"])
+
+    assert search_calls == []
+    assert "缓存里的旧答案" not in body["answer"]
+    assert body["answer"] != "这是缓存里的旧答案"
+    assert (
+        run.trace["tool_evidence"]["knowledge"]["retrieval"]["mode"]
+        == "keyword_only"
+    )

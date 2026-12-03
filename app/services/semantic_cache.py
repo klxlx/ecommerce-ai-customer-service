@@ -121,6 +121,12 @@ async def lookup(
     for query in (message, *query_variants(message)):
         try:
             vector = await embeddings.embed_query(query)
+        except Exception:
+            # Embedding is the cache's only similarity signal. If it is down we
+            # cannot trust a cached answer for this question, so the lookup is a
+            # miss and the turn continues on the retrieval path.
+            return None
+        try:
             hits = await cache_repo.search(
                 session,
                 vector,

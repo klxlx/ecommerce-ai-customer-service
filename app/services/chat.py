@@ -111,12 +111,15 @@ async def run_chat(
 
     # Curated FAQ cache is checked before the graph. It never caches dynamic
     # order/after-sale/price answers and never stores model-generated answers.
-    cache_hit = await semantic_cache_service.lookup(
-        session,
-        message,
-        container.cache_embeddings or container.providers.embeddings,
-        container.settings,
-    )
+    try:
+        cache_hit = await semantic_cache_service.lookup(
+            session,
+            message,
+            container.cache_embeddings or container.providers.embeddings,
+            container.settings,
+        )
+    except Exception:  # noqa: BLE001 - the cache must never break the turn
+        cache_hit = None
     if cache_hit is not None:
         entry = cache_hit.entry
         intent = (
