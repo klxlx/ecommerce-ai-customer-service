@@ -81,6 +81,16 @@
 - 模型：OpenAI 兼容对话模型（默认 `qwen-flash`）、DashScope `text-embedding-v4`、`text-rerank-v1`
 - 前端：React 19、TypeScript、Vite、React Router、TanStack Query、Lucide React
 
+## 健康检查
+
+服务启动后可用 `GET /health` 探活，无需鉴权，返回服务、数据库与模型侧的可用状态：
+
+- `status`：数据库可用时为 `ok`，否则为 `degraded`。
+- `database`：执行 `SELECT 1` 成功为 `ok`，失败为 `unavailable`。
+- `models`：`chat` 与 `embedding` 两个布尔值，表示对应模型是否已配置（Mock 模式下同样为真）。
+
+Docker Compose 部署时可用它做容器健康检查。
+
 ## 未来的部分计划
 
 
