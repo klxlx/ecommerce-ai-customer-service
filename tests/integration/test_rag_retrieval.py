@@ -14,6 +14,7 @@ from app.db.models import (
     KnowledgeParent,
     KnowledgeSource,
 )
+from app.rag.rerank import RerankHit
 from app.rag.retriever import Providers, retrieve_parent_context
 from tests.fakes import FakeReranker, QueryVectorEmbeddings
 
@@ -23,6 +24,14 @@ DIM = 1024
 def vec(index: int, value: float = 1.0) -> list[float]:
     v = [0.0] * DIM
     v[index] = value
+    return v
+
+
+def tilted(slope: float) -> list[float]:
+    """Unit-ish vector whose angle to ``vec(0)`` grows with ``slope``."""
+    v = [0.0] * DIM
+    v[0] = 1.0
+    v[1] = slope
     return v
 
 
@@ -399,3 +408,88 @@ async def test_retrieve_empty_result_is_explicit(db_session):
     )
     assert result.is_empty is True
     assert result.sources == []
+
+
+class _BrokenReranker:
+    async def rerank(self, query, documents, top_n):
+        raise RuntimeError("rerank backend down")
+
+
+class _ShortReranker:
+    async def rerank(self, query, documents, top_n):
+        return [
+            RerankHit(
+                index=len(documents) - 1,
+                score=0.99,
+                document=documents[-1],
+            )
+        ]
+
+
+async def _six_parents(db_session, prefix: str) -> list[int]:
+    parent_ids: list[int] = []
+    for index in range(6):
+        document, source = await _create_document(
+            db_session,
+            source_key=f"{prefix}-{index}",
+            title=f"资料{index}",
+            kb_type="product",
+            source_uri=f"p/{prefix}-{index}.pdf",
+        )
+        _, parent = await _add_version(
+            db_session,
+            document,
+            source,
+            version_number=1,
+            status="published",
+            checksum=f"{index:064x}",
+            pdf_file=f"{prefix}-{index}.pdf",
+            page_start=1,
+            page_end=1,
+            section_path=f"章节{index}",
+            parent_content=f"父块{index}完整内容",
+            child_contents=[f"子块{index}"],
+            embedding=tilted(index * 0.1),
+            make_current=True,
+        )
+        parent_ids.append(parent.id)
+    await db_session.commit()
+    return parent_ids
+
+
+@pytest.mark.anyio
+async def test_rerank_failure_degrades_to_vector_only(db_session):
+    parent_ids = await _six_parents(db_session, "degrade-broken")
+    providers = Providers(
+        embeddings=QueryVectorEmbeddings(vec(0)),
+        rerank=_BrokenReranker(),
+    )
+
+    result = await retrieve_parent_context(
+        db_session, "查询", "product", providers, recall_k=12, rerank_k=5
+    )
+
+    assert result.retrieval_mode == "vector_only"
+    assert result.degraded_reason == "exception"
+    assert result.parent_ids == parent_ids[:5]
+    assert len(result.sources) == 5
+
+
+@pytest.mark.anyio
+async def test_short_rerank_degrades_to_vector_order(db_session):
+    parent_ids = await _six_parents(db_session, "degrade-short")
+    providers = Providers(
+        embeddings=QueryVectorEmbeddings(vec(0)),
+        rerank=_ShortReranker(),
+    )
+
+    result = await retrieve_parent_context(
+        db_session, "查询", "product", providers, recall_k=12, rerank_k=5
+    )
+
+    assert result.retrieval_mode == "vector_only"
+    assert result.degraded_reason == "empty"
+    # The single rerank hit pointed at the last chunk; degradation must not
+    # promote it, because partial rerank output is never mixed with vectors.
+    assert result.parent_ids == parent_ids[:5]
+

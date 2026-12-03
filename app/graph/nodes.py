@@ -12,7 +12,11 @@ import json
 import re
 from decimal import Decimal, InvalidOperation
 
-from app.context.builder import context_engine_enabled
+from app.context.builder import (
+    attach_retrieval_audit,
+    context_engine_enabled,
+    retrieval_audit,
+)
 from app.core.errors import ProviderError
 from app.core.resilience import ResiliencePolicy, execute_stream_with_resilience
 from app.graph.router import (
@@ -40,6 +44,7 @@ from app.prompts.answer import (
 )
 from app.prompts.chitchat import build_chitchat_messages, build_chitchat_pack
 from app.prompts.tool_planner import build_tool_planner_messages
+from app.rag.retriever import RETRIEVAL_MODE_HYBRID
 from app.schemas.after_sales import AfterSaleFact
 from app.schemas.catalog import AmbiguousProduct, ProductFact
 from app.schemas.orders import OrderFact
@@ -569,6 +574,9 @@ async def knowledge_node(state: AgentState) -> dict:
             status="not_found",
         )
 
+    retrieval_mode = getattr(result, "retrieval_mode", RETRIEVAL_MODE_HYBRID)
+    degraded_reason = getattr(result, "degraded_reason", "")
+
     knowledge_agent = getattr(state.get("agents"), "knowledge", None)
     history = state.get("history", [])
     current = state.get("user_message", "").strip()
@@ -596,6 +604,11 @@ async def knowledge_node(state: AgentState) -> dict:
             system_prompt=getattr(knowledge_agent, "system_prompt", None),
         )
     model = getattr(knowledge_agent, "model", None)
+    context_manifest = attach_retrieval_audit(
+        context_manifest,
+        retrieval_mode=retrieval_mode,
+        degraded_reason=degraded_reason,
+    )
     answer = await _complete_answer(
         state,
         messages,
@@ -624,7 +637,11 @@ async def knowledge_node(state: AgentState) -> dict:
         "answer": answer,
         "sources": [s.__dict__ for s in result.sources],
         "grounding_context": result.context,
-        "tool_evidence": {"kb_type": kb_type, "parent_ids": result.parent_ids},
+        "tool_evidence": {
+            "kb_type": kb_type,
+            "parent_ids": result.parent_ids,
+            "retrieval": retrieval_audit(retrieval_mode, degraded_reason),
+        },
         "context_manifest": context_manifest,
     }
 

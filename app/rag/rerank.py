@@ -59,11 +59,17 @@ class DashScopeReranker:
             backoff_seconds=settings.provider_retry_backoff_seconds,
         )
 
+    @property
+    def metrics(self) -> MetricsRegistry | None:
+        """Expose the registry so retrieval can record rerank degradations."""
+        return self._metrics
+
     async def rerank(
         self, query: str, documents: list[str], top_n: int
     ) -> list[RerankHit]:
         if not documents:
             return []
+
         async def operation() -> list[RerankHit]:
             if not self._settings.dashscope_api_key:
                 raise ProviderAuthenticationError(

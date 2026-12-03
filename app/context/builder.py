@@ -17,6 +17,34 @@ from app.context.models import ContextManifest, ContextPack
 
 DEFAULT_TOOL_LABEL = "当前工具事实"
 
+RETRIEVAL_AUDIT_KEY = "retrieval"
+
+
+def retrieval_audit(
+    retrieval_mode: str, degraded_reason: str = ""
+) -> dict[str, str]:
+    """Audit block shared by the context manifest and the tool trace."""
+    return {"mode": retrieval_mode, "reason": degraded_reason}
+
+
+def attach_retrieval_audit(
+    manifest: Mapping[str, Any] | None,
+    *,
+    retrieval_mode: str,
+    degraded_reason: str = "",
+) -> dict[str, Any]:
+    """Return a manifest copy carrying the retrieval audit block.
+
+    Knowledge answers build a prompt manifest only when the context engine is
+    enabled. The audit block is produced even without it, so the trace can
+    always answer whether the answer was reranked or vector-only.
+    """
+    enriched = dict(manifest or {})
+    enriched[RETRIEVAL_AUDIT_KEY] = retrieval_audit(
+        retrieval_mode, degraded_reason
+    )
+    return enriched
+
 
 def build_context_pack(
     *,

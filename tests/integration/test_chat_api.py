@@ -25,8 +25,8 @@ from app.db.session import create_session_factory
 from app.graph.builder import Container
 from app.graph import nodes
 from app.main import create_app
-from app.rag.retriever import Providers
-from app.schemas.knowledge import RetrievalResult
+from app.rag.retriever import Providers, RetrievalOutcome
+from app.schemas.knowledge import RetrievalResult, SourceCitation
 from tests.fakes import FakeEmbeddings, FakeReranker
 from tests.helpers import create_after_sale, create_order, create_product, create_user
 
@@ -1388,3 +1388,63 @@ async def test_visible_partial_stream_is_replaced_by_complete_answer(
     assert replacements == ["完整答案。"]
     assert done["answer"] == "完整答案。"
     assert chat.stream_calls == 1
+
+
+@pytest.mark.anyio
+async def test_degraded_retrieval_mode_reaches_agent_run_trace(
+    db_session, monkeypatch
+):
+    """The customer sees an answer, and the trace records the degradation."""
+
+    await create_user(db_session, "rag-degraded-trace")
+
+    async def degraded_retrieve(*args, **kwargs):
+        return RetrievalOutcome(
+            sources=[
+                SourceCitation(
+                    title="退货政策",
+                    source_uri="p/policy.md",
+                    kb_type="policy",
+                    parent_id=71,
+                    chunk_id=12,
+                    score=0.88,
+                    document_version_id=None,
+                    file_name="",
+                    checksum="",
+                    page_start=1,
+                    page_end=2,
+                    section_path="售后 > 退货",
+                )
+            ],
+            context="【退货政策】\n签收后七天内可申请无理由退货。",
+            parent_ids=[71],
+            retrieval_mode="vector_only",
+            degraded_reason="timeout",
+        )
+
+    monkeypatch.setattr(nodes, "retrieve_knowledge", degraded_retrieve)
+    container = _make_container(
+        ScriptedChat({"退货": {"intent": "policy_knowledge", "slots": {}}})
+    )
+
+    async with await _build_client(container) as client:
+        token = await _login(client, "rag-degraded-trace")
+        conversation = (
+            await client.post(
+                "/api/conversations", json={}, headers=_auth(token)
+            )
+        ).json()
+        resp = await client.post(
+            f"/api/conversations/{conversation['id']}/messages",
+            json={"content": "七天无理由怎么退货？"},
+            headers=_auth(token),
+        )
+        body = resp.json()
+        assert resp.status_code == 200
+        assert body["trace_id"] is not None
+
+        run, _ = await _load_run_and_tool_call(body["trace_id"])
+
+    expected = {"mode": "vector_only", "reason": "timeout"}
+    assert run.trace["tool_evidence"]["retrieval"] == expected
+    assert run.trace["context"]["retrieval"] == expected
