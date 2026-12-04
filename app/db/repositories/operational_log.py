@@ -17,7 +17,14 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import AgentRun, ChatMessage, Conversation, ToolCallLog, User
+from app.db.models import (
+    AgentRun,
+    ChatMessage,
+    Conversation,
+    ModelUsageRecord,
+    ToolCallLog,
+    User,
+)
 from app.schemas.operational_log import OperationalLogQuery
 
 _AFTER_SALE_STATUSES = {
@@ -162,11 +169,41 @@ def _apply_filters(stmt, query: OperationalLogQuery):
     return stmt
 
 
+def _usage_summary():
+    """One aggregate row per AgentRun, so the outer join cannot multiply logs."""
+    return (
+        select(
+            ModelUsageRecord.agent_run_id.label("agent_run_id"),
+            func.count().label("usage_calls"),
+            func.sum(ModelUsageRecord.input_tokens).label(
+                "usage_input_tokens"
+            ),
+            func.sum(ModelUsageRecord.output_tokens).label(
+                "usage_output_tokens"
+            ),
+            func.sum(ModelUsageRecord.cost_micros).label(
+                "usage_cost_micros"
+            ),
+            func.count()
+            .filter(
+                or_(
+                    ModelUsageRecord.unit_input_micros_per_1k.is_(None),
+                    ModelUsageRecord.unit_output_micros_per_1k.is_(None),
+                )
+            )
+            .label("usage_unpriced_calls"),
+        )
+        .group_by(ModelUsageRecord.agent_run_id)
+        .subquery()
+    )
+
+
 async def list_operational_logs(
     session: AsyncSession,
     query: OperationalLogQuery,
 ) -> tuple[list[dict[str, Any]], int]:
     after_sale_status = _latest_after_sale_status()
+    usage = _usage_summary()
     base = (
         select(
             AgentRun.id.label("run_id"),
@@ -177,9 +214,15 @@ async def list_operational_logs(
             AgentRun.created_at,
             _latest_tool_name().label("tool_name"),
             after_sale_status.label("after_sale_status"),
+            usage.c.usage_calls,
+            usage.c.usage_input_tokens,
+            usage.c.usage_output_tokens,
+            usage.c.usage_cost_micros,
+            usage.c.usage_unpriced_calls,
         )
         .join(Conversation, Conversation.id == AgentRun.conversation_id)
         .join(User, User.id == Conversation.user_id)
+        .outerjoin(usage, usage.c.agent_run_id == AgentRun.id)
     )
     filtered = _apply_filters(base, query)
     total = int(
@@ -240,6 +283,7 @@ def _serialize_row(row) -> dict[str, Any]:
         else "unknown"
     )
     tool_name = row["tool_name"] or _infer_tool_name(intent, trace)
+    usage = _serialize_usage(row)
 
     return {
         "run_id": row["run_id"],
@@ -266,8 +310,33 @@ def _serialize_row(row) -> dict[str, Any]:
         "has_handoff": handoff_reason is not None,
         "handoff_reason": handoff_reason,
         "run_status": run_status,
+        **usage,
         "created_at": row["created_at"],
     }
+
+
+def _serialize_usage(row) -> dict[str, int | None]:
+    """Keep an absent usage row distinct from a present row with zero values."""
+    calls = row["usage_calls"]
+    if calls is None:
+        return {
+            "usage_calls": None,
+            "usage_input_tokens": None,
+            "usage_output_tokens": None,
+            "usage_cost_micros": None,
+            "usage_unpriced_calls": None,
+        }
+    return {
+        "usage_calls": int(calls),
+        "usage_input_tokens": _optional_int(row["usage_input_tokens"]),
+        "usage_output_tokens": _optional_int(row["usage_output_tokens"]),
+        "usage_cost_micros": _optional_int(row["usage_cost_micros"]),
+        "usage_unpriced_calls": _optional_int(row["usage_unpriced_calls"]),
+    }
+
+
+def _optional_int(value: Any) -> int | None:
+    return int(value) if value is not None else None
 
 
 def _safe_sources(value: Any) -> list[dict[str, Any]]:

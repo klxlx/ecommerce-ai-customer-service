@@ -6,7 +6,13 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.db.models import AgentRun, ChatMessage, Conversation, ToolCallLog
+from app.db.models import (
+    AgentRun,
+    ChatMessage,
+    Conversation,
+    ModelUsageRecord,
+    ToolCallLog,
+)
 from tests.helpers import create_user
 
 
@@ -89,6 +95,37 @@ async def _seed_run(
     await db_session.commit()
     await db_session.refresh(run)
     return run
+
+
+async def _add_usage(
+    db_session,
+    run: AgentRun,
+    *,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    cost_micros: int | None,
+    priced: bool,
+    purpose: str = "answer",
+) -> ModelUsageRecord:
+    row = ModelUsageRecord(
+        conversation_id=run.conversation_id,
+        agent_run_id=run.id,
+        provider="chat",
+        model="qwen-flash" if priced else "text-embedding-v4",
+        purpose=purpose,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        latency_ms=12.0,
+        status="success",
+        usage_missing=False,
+        unit_input_micros_per_1k=150 if priced else None,
+        unit_output_micros_per_1k=1500 if priced else None,
+        cost_micros=cost_micros,
+        price_version="2026-12",
+    )
+    db_session.add(row)
+    await db_session.commit()
+    return row
 
 
 @pytest.mark.anyio
@@ -214,6 +251,11 @@ async def test_admin_logs_are_paginated_newest_first_and_redacted(
         "has_handoff",
         "handoff_reason",
         "run_status",
+        "usage_calls",
+        "usage_input_tokens",
+        "usage_output_tokens",
+        "usage_cost_micros",
+        "usage_unpriced_calls",
         "created_at",
     }
     assert knowledge_item["sources"] == [
@@ -563,3 +605,195 @@ async def test_admin_logs_use_latest_tool_call_without_duplicating_runs(
     assert latest.json()["items"][0]["tool_name"] == "order"
     assert older.status_code == 200
     assert older.json()["total"] == 0
+
+
+@pytest.mark.anyio
+async def test_admin_logs_usage_fields_match_manual_sums(db_session, client):
+    await create_user(db_session, "usage-logs-admin", role="admin")
+    customer = await create_user(
+        db_session, "usage-logs-owner", role="customer"
+    )
+    run = await _seed_run(
+        db_session,
+        user_id=customer.id,
+        intent="knowledge",
+        created_at=datetime(2026, 11, 18, 10, 0, tzinfo=timezone.utc),
+        tool_name="knowledge",
+        trace={
+            "intent": "knowledge",
+            "sources": [],
+            "tool_evidence": {"kb_type": "product"},
+            "handoff_reason": None,
+        },
+    )
+    await _add_usage(
+        db_session,
+        run,
+        input_tokens=100,
+        output_tokens=10,
+        cost_micros=165,
+        priced=True,
+        purpose="router",
+    )
+    await _add_usage(
+        db_session,
+        run,
+        input_tokens=250,
+        output_tokens=25,
+        cost_micros=412,
+        priced=True,
+    )
+    await _add_usage(
+        db_session,
+        run,
+        input_tokens=30,
+        output_tokens=0,
+        cost_micros=None,
+        priced=False,
+        purpose="embedding_query",
+    )
+    token = await _login(client, "usage-logs-admin")
+
+    response = await client.get(
+        "/api/admin/logs",
+        params={"conversation_id": run.conversation_id},
+        headers=_auth(token),
+    )
+
+    assert response.status_code == 200
+    item = response.json()["items"][0]
+    assert item["usage_calls"] == 3
+    assert item["usage_input_tokens"] == 380
+    assert item["usage_output_tokens"] == 35
+    assert item["usage_cost_micros"] == 577
+    assert item["usage_unpriced_calls"] == 1
+
+
+@pytest.mark.anyio
+async def test_admin_logs_usage_fields_are_null_without_usage_rows(
+    db_session, client
+):
+    await create_user(db_session, "null-logs-admin", role="admin")
+    customer = await create_user(db_session, "null-logs-owner", role="customer")
+    run = await _seed_run(
+        db_session,
+        user_id=customer.id,
+        intent="order",
+        created_at=datetime(2026, 11, 18, 11, 0, tzinfo=timezone.utc),
+        tool_name="order",
+        trace={
+            "intent": "order",
+            "sources": [],
+            "tool_evidence": {"order": {"status": "已发货"}},
+            "handoff_reason": None,
+        },
+    )
+    token = await _login(client, "null-logs-admin")
+
+    response = await client.get(
+        "/api/admin/logs",
+        params={"conversation_id": run.conversation_id},
+        headers=_auth(token),
+    )
+
+    assert response.status_code == 200
+    item = response.json()["items"][0]
+    assert item["usage_calls"] is None
+    assert item["usage_input_tokens"] is None
+    assert item["usage_output_tokens"] is None
+    assert item["usage_cost_micros"] is None
+    assert item["usage_unpriced_calls"] is None
+
+
+@pytest.mark.anyio
+async def test_admin_logs_usage_join_does_not_duplicate_runs(db_session, client):
+    await create_user(db_session, "join-logs-admin", role="admin")
+    customer = await create_user(db_session, "join-logs-owner", role="customer")
+    base = datetime(2026, 11, 18, 12, 0, tzinfo=timezone.utc)
+    first = await _seed_run(
+        db_session,
+        user_id=customer.id,
+        intent="knowledge",
+        created_at=base,
+        trace={
+            "intent": "knowledge",
+            "sources": [],
+            "tool_evidence": {"kb_type": "product"},
+            "handoff_reason": None,
+        },
+    )
+    second = await _seed_run(
+        db_session,
+        user_id=customer.id,
+        intent="order",
+        created_at=base + timedelta(minutes=1),
+        trace={
+            "intent": "order",
+            "sources": [],
+            "tool_evidence": {"order": {"status": "已发货"}},
+            "handoff_reason": None,
+        },
+    )
+    third = await _seed_run(
+        db_session,
+        user_id=customer.id,
+        intent="product",
+        created_at=base + timedelta(minutes=2),
+        trace={
+            "intent": "product",
+            "sources": [],
+            "tool_evidence": {"product": {"sku": "SKU-1"}},
+            "handoff_reason": None,
+        },
+    )
+    for index in range(3):
+        await _add_usage(
+            db_session,
+            first,
+            input_tokens=100 + index,
+            output_tokens=10 + index,
+            cost_micros=100 + index,
+            priced=True,
+        )
+    await _add_usage(
+        db_session,
+        second,
+        input_tokens=200,
+        output_tokens=20,
+        cost_micros=200,
+        priced=True,
+    )
+    token = await _login(client, "join-logs-admin")
+
+    response = await client.get(
+        "/api/admin/logs",
+        params={"limit": 10, "offset": 0},
+        headers=_auth(token),
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == 3
+    assert len(body["items"]) == 3
+    by_id = {item["run_id"]: item for item in body["items"]}
+    assert by_id[first.id]["usage_calls"] == 3
+    assert by_id[first.id]["usage_input_tokens"] == 303
+    assert by_id[first.id]["usage_output_tokens"] == 33
+    assert by_id[first.id]["usage_cost_micros"] == 303
+    assert by_id[second.id]["usage_calls"] == 1
+    assert by_id[third.id]["usage_calls"] is None
+
+
+@pytest.mark.anyio
+async def test_admin_logs_usage_fields_keep_auth_boundaries(db_session, client):
+    await create_user(db_session, "usage-auth-customer", role="customer")
+    token = await _login(client, "usage-auth-customer")
+
+    unauthenticated = await client.get("/api/admin/logs")
+    forbidden = await client.get(
+        "/api/admin/logs",
+        headers=_auth(token),
+    )
+
+    assert unauthenticated.status_code == 401
+    assert forbidden.status_code == 403

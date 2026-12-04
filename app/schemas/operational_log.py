@@ -56,6 +56,11 @@ class OperationalLogItem(BaseModel):
     has_handoff: bool
     handoff_reason: str | None
     run_status: RunStatus
+    usage_calls: int | None
+    usage_input_tokens: int | None
+    usage_output_tokens: int | None
+    usage_cost_micros: int | None
+    usage_unpriced_calls: int | None
     created_at: datetime
 
 
