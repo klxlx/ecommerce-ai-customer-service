@@ -14,7 +14,7 @@ from sqlalchemy import Date, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.db.models import ModelUsageRecord
+from app.db.models import Conversation, ModelUsageRecord
 
 MICROS_PER_CNY = 1_000_000
 MICROS_PER_1K_TOKENS = 1_000
@@ -219,6 +219,61 @@ async def aggregate_by_conversation(
         {"conversation_id": int(row["conversation_id"]), **_normalize_aggregate(row)}
         for row in rows
     ]
+
+
+async def user_cost_in_window(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    start_at: datetime,
+) -> int:
+    """Return priced model cost for one user since ``start_at``.
+
+    Unpriced rows (``cost_micros is NULL``) are ignored so a missing price
+    cannot silently consume a user's quota. The aggregate columns are shared
+    with the admin views to keep the cost definition identical.
+    """
+    statement = (
+        select(*_aggregate_columns())
+        .join(Conversation, Conversation.id == ModelUsageRecord.conversation_id)
+        .where(Conversation.user_id == user_id)
+        .where(ModelUsageRecord.created_at >= start_at)
+        .where(ModelUsageRecord.cost_micros.is_not(None))
+    )
+    row = (await session.execute(statement)).mappings().one()
+    cost = row["cost_micros"]
+    return int(cost) if cost is not None else 0
+
+
+async def aggregate_by_user(
+    session: AsyncSession,
+    *,
+    start_at: datetime | None = None,
+    end_at: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Aggregate usage per user, ordered by cost descending with NULL last."""
+    statement = select(
+        Conversation.user_id,
+        *_aggregate_columns(),
+    ).join(Conversation, Conversation.id == ModelUsageRecord.conversation_id)
+    if start_at is not None:
+        statement = statement.where(ModelUsageRecord.created_at >= start_at)
+    if end_at is not None:
+        statement = statement.where(ModelUsageRecord.created_at <= end_at)
+    statement = statement.group_by(Conversation.user_id)
+    rows = (await session.execute(statement)).mappings().all()
+    aggregates = [
+        {"user_id": int(row["user_id"]), **_normalize_aggregate(row)}
+        for row in rows
+    ]
+    return sorted(
+        aggregates,
+        key=lambda item: (
+            item["cost_micros"] is None,
+            -(item["cost_micros"] or 0),
+            item["user_id"],
+        ),
+    )
 
 
 def _utc_date():

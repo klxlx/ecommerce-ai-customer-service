@@ -20,6 +20,7 @@ from app.graph.nodes import KNOWLEDGE_GAP_REPLY
 from app.graph.state import AgentState
 from app.schemas.chat import ChatResponse
 from app.services import handoff as handoff_service
+from app.services import quota as quota_service
 from app.services import semantic_cache as semantic_cache_service
 from app.services import sentinel as sentinel_service
 from app.services.tone import (
@@ -137,6 +138,51 @@ async def run_chat(
             },
             conversation_id=conversation.id,
             message_id=assistant_message.id,
+        )
+
+    # The quota gate runs after a live handoff (a human is already handling the
+    # case) and before any history/model work. A blocked turn persists its own
+    # user + assistant messages, one quota run and no usage rows.
+    quota_decision = await quota_service.check_user_quota(
+        session,
+        user_id=user.id,
+        limit_micros=container.settings.user_weekly_cost_limit_micros,
+    )
+    if quota_decision.blocked:
+        await chat_repo.add_message(session, conversation.id, "user", message)
+        quota_run = await chat_repo.create_agent_run(
+            session,
+            conversation.id,
+            quota_service.QUOTA_INTENT,
+            {
+                "quota": {
+                    "blocked": True,
+                    "used_micros": quota_decision.used_micros,
+                    "limit_micros": quota_decision.limit_micros,
+                    "window_start": quota_decision.window_start.isoformat(),
+                }
+            },
+        )
+        assistant_message = await chat_repo.add_message(
+            session,
+            conversation.id,
+            "assistant",
+            quota_service.QUOTA_EXCEEDED_REPLY,
+            intent=quota_service.QUOTA_INTENT,
+            trace_id=quota_run.id,
+        )
+        if conversation.title == DEFAULT_CONVERSATION_TITLE:
+            conversation.title = message[:20] or DEFAULT_CONVERSATION_TITLE
+        await session.commit()
+        if metrics:
+            metrics.increment("chat.quota.blocked.total")
+        return ChatResponse(
+            answer=quota_service.QUOTA_EXCEEDED_REPLY,
+            sources=[],
+            intent=quota_service.QUOTA_INTENT,
+            conversation_id=conversation.id,
+            message_id=assistant_message.id,
+            trace_id=quota_run.id,
         )
 
     prior_messages = await chat_repo.list_messages(session, conversation.id)

@@ -53,6 +53,13 @@ class Settings(BaseSettings):
     usage_price_version: str = Field(
         default="2026-12", validation_alias="USAGE_PRICE_VERSION"
     )
+    # Per-user weekly limit over already-priced model cost. Micros are integer
+    # CNY millionths; 0 disables the guard without changing the normal path.
+    user_weekly_cost_limit_micros: int = Field(
+        default=0,
+        ge=0,
+        validation_alias="USER_WEEKLY_COST_LIMIT_MICROS",
+    )
 
     # Read-only weather MCP for the chitchat agent.
     weather_mcp_enabled: bool = Field(
