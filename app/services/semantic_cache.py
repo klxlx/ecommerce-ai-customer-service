@@ -19,7 +19,7 @@ from app.services.handoff import normalize_question
 # while personal/dynamic forms (my order, tracking number, refund progress,
 # concrete amounts) remain excluded.
 _BLOCKED = re.compile(
-    r"(我的|订单号|订单\s*[a-z0-9-]{4,}|"
+    r"(订单号|订单\s*[a-z0-9-]{4,}|"
     r"(?:物流|快递)单号\s*[:：]?\s*[A-Za-z0-9]{6,}|"
     r"到哪了|什么时候到|退款进度|退款到账(?:了吗|没|到哪)|"
     r"我要退|我要换|帮我退|帮我换|给我退|给我换|"
@@ -44,7 +44,7 @@ _PRODUCT_TOPIC = re.compile(
     r"接口|充电|功能|怎么用|如何使用|说明书|区别|对比|防水|"
     r"降噪|滤网|CADR|噪音|功率|容量|保温|保冷|清洗|清洁|更换|"
     r"配对|连接|蓝牙|模式|显示|温标|摄氏|华氏|适用面积|过滤|"
-    r"存放|饮品|水洗|快充|指示灯|电量|等级|回连|保护膜|"
+    r"存放|饮品|水洗|快充|指示灯|电量|等级|回连|保护膜|耳机|"
     r"首次使用|注意事项)",
     re.IGNORECASE,
 )
@@ -94,10 +94,11 @@ class CacheHit:
 
 # Strong facts (order/after-sale progress, price, stock) change per customer or
 # per minute and must never be answered from a curated FAQ. This check runs
-# before lookup; it is intentionally narrower than _BLOCKED so static policy
-# questions such as "退款多久到账" and "物流长时间不更新怎么办" stay cacheable.
+# before lookup; a personal "我的" prefix only counts when followed by a strong
+# fact noun, so static questions such as "我的耳机可以退吗" stay cacheable.
 _STRONG_FACT = re.compile(
-    r"(?:我的|我买的|买的那|那单|这单|订单号|订单\s*[a-z0-9-]{4,}|"
+    r"(?:我的(?:订单|包裹|快递|退款|退货|售后|换货|维修|那单|这单|购买|货)|"
+    r"我买的|买的那|那单|这单|订单号|订单\s*[a-z0-9-]{4,}|"
     r"这笔订单|刚才那单|快递单号\s*[:：]?\s*[a-z0-9]{6,})"
     r"|(?:(?:订单|物流|快递|发货|包裹).{0,8}"
     r"(?:到哪|到哪儿|进度|状态|什么时候|何时|到货|签收|发出))"

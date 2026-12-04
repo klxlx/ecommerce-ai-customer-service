@@ -19,7 +19,11 @@ from app.context.builder import (
 )
 from app.core.errors import ProviderError
 from app.core.resilience import ResiliencePolicy, execute_stream_with_resilience
-from app.core.states import KNOWLEDGE_RETRIEVAL_UNAVAILABLE_REASON
+from app.core.states import (
+    KNOWLEDGE_RETRIEVAL_UNAVAILABLE_REASON,
+    QUERY_SERVICE_UNAVAILABLE_REPLY,
+)
+from app.db.repositories.rag import is_db_connection_error
 from app.graph.router import (
     extract_order_no,
     is_after_sale_progress_query,
@@ -86,6 +90,7 @@ KNOWLEDGE_GAP_REPLY = (
 )
 
 KNOWLEDGE_GAP_HANDOFF_REASON = "knowledge_unavailable"
+QUERY_SERVICE_UNAVAILABLE_HANDOFF_REASON = "查询服务暂时不可用，已转人工"
 KNOWLEDGE_RETRIEVAL_UNAVAILABLE_REPLY = (
     "抱歉，知识检索服务暂时不可用，已为您转人工处理，请稍候。"
 )
@@ -159,6 +164,22 @@ _AFTER_SALE_GUARD_PATTERN = re.compile(r"(退款|退货|退换|退掉|售后)")
 
 def _build_handoff(state: AgentState, reason: str) -> dict:
     return build_handoff_payload(state, reason)
+
+
+def _query_service_unavailable(
+    state: AgentState,
+    *,
+    tool_evidence: dict,
+    **extra: object,
+) -> dict:
+    """Shared outage response for order/after-sale/price tools."""
+    return {
+        "intent": "handoff",
+        "answer": QUERY_SERVICE_UNAVAILABLE_REPLY,
+        "handoff": _build_handoff(state, QUERY_SERVICE_UNAVAILABLE_HANDOFF_REASON),
+        "tool_evidence": tool_evidence,
+        **extra,
+    }
 
 
 async def _complete_answer(
@@ -714,7 +735,17 @@ async def catalog_node(state: AgentState) -> dict:
         )
     try:
         fact = await get_product_price_stock(session, product)
-    except Exception:
+    except Exception as exc:
+        if is_db_connection_error(exc):
+            return _query_service_unavailable(
+                state,
+                tool_evidence={
+                    "product": {
+                        "status": "unavailable",
+                        "reason": "db_unavailable",
+                    }
+                },
+            )
         return {
             "intent": "handoff",
             "answer": KNOWLEDGE_GAP_REPLY,
@@ -758,7 +789,17 @@ async def order_node(state: AgentState) -> dict:
     if query_scope == "list":
         try:
             facts = await list_owned_orders(session, user_id)
-        except Exception:
+        except Exception as exc:
+            if is_db_connection_error(exc):
+                return _query_service_unavailable(
+                    state,
+                    tool_evidence={
+                        "orders": {
+                            "status": "unavailable",
+                            "reason": "db_unavailable",
+                        }
+                    },
+                )
             return {
                 "intent": "handoff",
                 "answer": KNOWLEDGE_GAP_REPLY,
@@ -797,7 +838,17 @@ async def order_node(state: AgentState) -> dict:
 
     try:
         fact = await get_order_and_logistics(session, user_id, order_no)
-    except Exception:
+    except Exception as exc:
+        if is_db_connection_error(exc):
+            return _query_service_unavailable(
+                state,
+                tool_evidence={
+                    "order": {
+                        "status": "unavailable",
+                        "reason": "db_unavailable",
+                    }
+                },
+            )
         return {
             "intent": "handoff",
             "answer": KNOWLEDGE_GAP_REPLY,
@@ -1007,7 +1058,7 @@ async def after_sale_node(state: AgentState) -> dict:
     evidence: dict = {}
     try:
         order = await get_order_and_logistics(session, user_id, order_no)
-    except Exception:
+    except Exception as exc:
         after_sale_context = _after_sale_context(
             status="query_error",
             order_no=order_no,
@@ -1015,6 +1066,17 @@ async def after_sale_node(state: AgentState) -> dict:
             service_type=service_type,
             handoff_required=False,
         )
+        if is_db_connection_error(exc):
+            return _query_service_unavailable(
+                state,
+                tool_evidence={
+                    "order": {
+                        "status": "unavailable",
+                        "reason": "db_unavailable",
+                    }
+                },
+                after_sale_context=after_sale_context,
+            )
         return {
             "intent": "handoff",
             "answer": KNOWLEDGE_GAP_REPLY,
@@ -1045,19 +1107,32 @@ async def after_sale_node(state: AgentState) -> dict:
     if action == "progress":
         try:
             facts = await lookup_after_sales(session, user_id, order_no)
-        except Exception:
+        except Exception as exc:
+            after_sale_context = _after_sale_context(
+                status="query_error",
+                order_no=order_no,
+                order_status=order.status,
+                service_type=service_type,
+                handoff_required=False,
+            )
+            if is_db_connection_error(exc):
+                return _query_service_unavailable(
+                    state,
+                    tool_evidence={
+                        **evidence,
+                        "after_sale": {
+                            "status": "unavailable",
+                            "reason": "db_unavailable",
+                        },
+                    },
+                    after_sale_context=after_sale_context,
+                )
             return {
                 "intent": "handoff",
                 "answer": KNOWLEDGE_GAP_REPLY,
                 "handoff": _build_handoff(state, "工具查询失败"),
                 "tool_evidence": evidence,
-                "after_sale_context": _after_sale_context(
-                    status="query_error",
-                    order_no=order_no,
-                    order_status=order.status,
-                    service_type=service_type,
-                    handoff_required=False,
-                ),
+                "after_sale_context": after_sale_context,
             }
         if facts is None:
             return {

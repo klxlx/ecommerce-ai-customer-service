@@ -40,3 +40,18 @@ def test_mixed_return_window_question_is_treated_as_a_strong_fact():
     message = "七天无理由退货要多久到账"
     assert is_strong_fact(message) is True
     assert should_lookup(message) is False
+
+
+def test_my_prefixed_static_questions_are_still_cacheable():
+    for message in (
+        "我的耳机可以退吗",
+        "我的耳机蓝牙版本是多少？",
+        "我的耳机保修多久？",
+    ):
+        assert is_strong_fact(message) is False, message
+        assert should_lookup(message) is True, message
+
+
+def test_my_prefixed_order_question_is_still_a_strong_fact():
+    assert is_strong_fact("我的订单到哪了") is True
+    assert should_lookup("我的订单到哪了") is False

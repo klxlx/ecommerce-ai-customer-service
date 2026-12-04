@@ -51,6 +51,9 @@ class HandoffStatus(StrEnum):
 # Handoff reason used when the knowledge store itself is unreachable.
 KNOWLEDGE_RETRIEVAL_UNAVAILABLE_REASON = "知识检索服务不可用，已转人工"
 
+# Shared customer-facing reply for order/after-sale/price tool outages.
+QUERY_SERVICE_UNAVAILABLE_REPLY = "查询服务暂时不可用，已为您转人工处理，请稍候。"
+
 
 class ProviderStatus(StrEnum):
     AVAILABLE = "available"
