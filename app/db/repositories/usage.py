@@ -7,7 +7,7 @@ never rewrite historical cost.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Mapping
 
 from sqlalchemy import Date, cast, func, or_, select
@@ -63,6 +63,11 @@ def price_snapshot(
     return units
 
 
+def _round_half_up(numerator: int, denominator: int) -> int:
+    """Integer rounding so cost never goes through float division."""
+    return (numerator + denominator // 2) // denominator
+
+
 def calculate_cost_micros(
     input_tokens: int | None,
     output_tokens: int | None,
@@ -77,10 +82,10 @@ def calculate_cost_micros(
         or unit_output_micros_per_1k is None
     ):
         return None
-    return round(
-        input_tokens * unit_input_micros_per_1k / MICROS_PER_1K_TOKENS
-    ) + round(
-        output_tokens * unit_output_micros_per_1k / MICROS_PER_1K_TOKENS
+    return _round_half_up(
+        input_tokens * unit_input_micros_per_1k, MICROS_PER_1K_TOKENS
+    ) + _round_half_up(
+        output_tokens * unit_output_micros_per_1k, MICROS_PER_1K_TOKENS
     )
 
 
@@ -220,6 +225,10 @@ def _utc_date():
     return cast(func.timezone("UTC", ModelUsageRecord.created_at), Date)
 
 
+def _utc_day_start(value: date) -> datetime:
+    return datetime.combine(value, time.min, tzinfo=timezone.utc)
+
+
 async def aggregate_by_day(
     session: AsyncSession,
     *,
@@ -228,10 +237,17 @@ async def aggregate_by_day(
 ) -> list[dict[str, Any]]:
     day = _utc_date().label("date")
     statement = select(day, *_aggregate_columns())
+    # Filter on the raw timestamptz column so the created_at index stays usable;
+    # casting it to a UTC date inside WHERE would force a sequential scan.
     if start_date is not None:
-        statement = statement.where(_utc_date() >= start_date)
+        statement = statement.where(
+            ModelUsageRecord.created_at >= _utc_day_start(start_date)
+        )
     if end_date is not None:
-        statement = statement.where(_utc_date() <= end_date)
+        statement = statement.where(
+            ModelUsageRecord.created_at
+            < _utc_day_start(end_date + timedelta(days=1))
+        )
     statement = statement.group_by(day).order_by(day)
     rows = (await session.execute(statement)).mappings().all()
     return [
