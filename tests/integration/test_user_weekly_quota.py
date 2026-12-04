@@ -2,20 +2,25 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, select
 
+from app.api.deps import get_container
 from app.core.config import get_settings
 from app.core.metrics import MetricsRegistry
 from app.db.models import AgentRun, ChatMessage, Conversation, ModelUsageRecord
+from app.db.session import create_session_factory
 from app.graph.builder import Container
+from app.main import create_app
 from app.rag.retriever import Providers
 from app.services import quota
 from app.services.chat import run_chat
-from tests.fakes import FakeEmbeddings, FakeReranker
+from tests.fakes import FakeChat, FakeEmbeddings, FakeReranker
 from tests.helpers import create_user
 
 
@@ -255,3 +260,50 @@ async def test_zero_limit_leaves_the_existing_path_unchanged(db_session):
     assert response is not None
     assert response.intent != "quota_blocked"
     assert chat.calls > 0
+
+
+@pytest.mark.anyio
+async def test_streaming_quota_block_returns_done_without_model_calls(db_session):
+    user, conversation = await _conversation(db_session, "quota-stream-blocked")
+    await _seed_usage(
+        db_session,
+        user_id=user.id,
+        cost_micros=1000,
+        created_at=_current_week_time(),
+    )
+    settings = _settings(1000)
+    chat = FakeChat()
+    app = create_app(
+        settings=settings,
+        session_factory=create_session_factory(settings.database_url),
+    )
+    app.dependency_overrides[get_container] = lambda: _container(settings, chat)
+    transport = ASGITransport(app=app)
+
+    async with AsyncClient(
+        transport=transport,
+        base_url="http://test",
+    ) as client:
+        login = await client.post(
+            "/api/auth/login",
+            json={"username": "quota-stream-blocked", "password": "password123"},
+        )
+        token = login.json()["token"]
+        response = await client.post(
+            f"/api/conversations/{conversation.id}/messages/stream",
+            json={"content": "讲个笑话"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    assert response.status_code == 200
+    assert "event: done" in response.text
+    done_events = [
+        json.loads(line.removeprefix("data:"))
+        for line in response.text.splitlines()
+        if line.startswith("data:") and '"message_id"' in line
+    ]
+    assert len(done_events) == 1
+    done = done_events[0]
+    assert done["intent"] == "quota_blocked"
+    assert done["answer"] == quota.QUOTA_EXCEEDED_REPLY
+    assert chat.calls == []
