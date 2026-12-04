@@ -15,6 +15,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.core import usage as usage_service
+
 _LOGGER = logging.getLogger(__name__)
 
 SENTINEL_INTENTS = {
@@ -381,6 +383,7 @@ def _merge_deterministic(
     return verdict
 
 
+@usage_service.with_purpose("sentinel")
 async def check_answer(
     container,
     *,

@@ -40,6 +40,12 @@ class Settings(BaseSettings):
     )
     chat_api_key: str = Field(default="", validation_alias="CHAT_API_KEY")
 
+    # Per-turn model usage collection. Records go to AgentRun.trace only; the
+    # switch is on by default and never changes the answer or SSE protocol.
+    usage_tracking_enabled: bool = Field(
+        default=True, validation_alias="USAGE_TRACKING_ENABLED"
+    )
+
     # Read-only weather MCP for the chitchat agent.
     weather_mcp_enabled: bool = Field(
         default=True, validation_alias="WEATHER_MCP_ENABLED"

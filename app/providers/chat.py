@@ -6,6 +6,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+from time import perf_counter
 from typing import Any, Protocol
 
 from openai import (
@@ -23,6 +24,7 @@ from openai import (
 )
 
 from app.core.config import Settings
+from app.core import usage as usage_service
 from app.core.errors import (
     ProviderAuthenticationError,
     ProviderConnectionError,
@@ -128,18 +130,58 @@ class OpenAICompatChat:
                 raise ProviderAuthenticationError(
                     "chat", "CHAT_API_KEY is not configured"
                 )
+            started = perf_counter()
             try:
                 resp = await self._client.chat.completions.create(
                     model=model or self._model,
                     messages=messages,
                     temperature=0.2,
                 )
-            except OpenAIError as exc:
-                raise _map_openai_error(exc) from exc
+            except asyncio.CancelledError:
+                usage_service.record(
+                    provider="chat",
+                    model=model or self._model,
+                    input_tokens=None,
+                    output_tokens=None,
+                    latency_ms=(perf_counter() - started) * 1000,
+                    status="error",
+                )
+                raise
+            except Exception as exc:
+                usage_service.record(
+                    provider="chat",
+                    model=model or self._model,
+                    input_tokens=None,
+                    output_tokens=None,
+                    latency_ms=(perf_counter() - started) * 1000,
+                    status="error",
+                )
+                if isinstance(exc, OpenAIError):
+                    raise _map_openai_error(exc) from exc
+                raise
             if not resp.choices:
+                usage_service.record(
+                    provider="chat",
+                    model=model or self._model,
+                    input_tokens=None,
+                    output_tokens=None,
+                    latency_ms=(perf_counter() - started) * 1000,
+                    status="error",
+                )
                 raise ProviderInvalidRequestError(
                     "chat", "provider returned no completion choices"
                 )
+            input_tokens, output_tokens = usage_service.chat_tokens(
+                getattr(resp, "usage", None)
+            )
+            usage_service.record(
+                provider="chat",
+                model=model or self._model,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                latency_ms=(perf_counter() - started) * 1000,
+                status="success",
+            )
             return (resp.choices[0].message.content or "").strip()
 
         return await execute_with_resilience(
@@ -163,6 +205,7 @@ class OpenAICompatChat:
                 raise ProviderAuthenticationError(
                     "chat", "CHAT_API_KEY is not configured"
                 )
+            started = perf_counter()
             try:
                 resp = await self._client.chat.completions.create(
                     model=model or self._model,
@@ -171,12 +214,51 @@ class OpenAICompatChat:
                     tools=tools,
                     tool_choice=tool_choice,
                 )
-            except OpenAIError as exc:
-                raise _map_openai_error(exc) from exc
+            except asyncio.CancelledError:
+                usage_service.record(
+                    provider="chat",
+                    model=model or self._model,
+                    input_tokens=None,
+                    output_tokens=None,
+                    latency_ms=(perf_counter() - started) * 1000,
+                    status="error",
+                )
+                raise
+            except Exception as exc:
+                usage_service.record(
+                    provider="chat",
+                    model=model or self._model,
+                    input_tokens=None,
+                    output_tokens=None,
+                    latency_ms=(perf_counter() - started) * 1000,
+                    status="error",
+                )
+                if isinstance(exc, OpenAIError):
+                    raise _map_openai_error(exc) from exc
+                raise
             if not resp.choices:
+                usage_service.record(
+                    provider="chat",
+                    model=model or self._model,
+                    input_tokens=None,
+                    output_tokens=None,
+                    latency_ms=(perf_counter() - started) * 1000,
+                    status="error",
+                )
                 raise ProviderInvalidRequestError(
                     "chat", "provider returned no completion choices"
                 )
+            input_tokens, output_tokens = usage_service.chat_tokens(
+                getattr(resp, "usage", None)
+            )
+            usage_service.record(
+                provider="chat",
+                model=model or self._model,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                latency_ms=(perf_counter() - started) * 1000,
+                status="success",
+            )
             message = resp.choices[0].message
             tool_calls: list[ChatToolCall] = []
             for call in message.tool_calls or []:
@@ -219,13 +301,57 @@ class OpenAICompatChat:
                 "chat", "CHAT_API_KEY is not configured"
             )
         stream = None
-        try:
-            stream = await self._client.chat.completions.create(
-                model=model or self._model,
-                messages=messages,
-                temperature=0.2,
-                stream=True,
+        started = perf_counter()
+        attempt_recorded = False
+        stream_usage: Any = None
+
+        def record_attempt(status: str, usage_payload: Any = None) -> None:
+            nonlocal attempt_recorded
+            if attempt_recorded:
+                return
+            attempt_recorded = True
+            input_tokens, output_tokens = usage_service.stream_tokens(
+                usage_payload
             )
+            usage_service.record(
+                provider="chat",
+                model=model or self._model,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                latency_ms=(perf_counter() - started) * 1000,
+                status=status,
+            )
+
+        try:
+            try:
+                stream = await self._client.chat.completions.create(
+                    model=model or self._model,
+                    messages=messages,
+                    temperature=0.2,
+                    stream=True,
+                    stream_options={"include_usage": True},
+                )
+            except Exception as exc:
+                if _is_include_usage_rejection(exc):
+                    record_attempt("error")
+                    attempt_recorded = False
+                    try:
+                        stream = await self._client.chat.completions.create(
+                            model=model or self._model,
+                            messages=messages,
+                            temperature=0.2,
+                            stream=True,
+                        )
+                    except Exception as retry_exc:
+                        record_attempt("error")
+                        if isinstance(retry_exc, OpenAIError):
+                            raise _map_openai_error(retry_exc) from retry_exc
+                        raise
+                else:
+                    record_attempt("error")
+                    if isinstance(exc, OpenAIError):
+                        raise _map_openai_error(exc) from exc
+                    raise
             iterator = stream.__aiter__()
             loop = asyncio.get_running_loop()
             deadline = loop.time() + self._policy.total_budget_seconds
@@ -248,14 +374,29 @@ class OpenAICompatChat:
                     raise ProviderTimeoutError(
                         "chat", "stream idle timeout"
                     ) from exc
+                chunk_usage = getattr(chunk, "usage", None)
+                if chunk_usage is not None:
+                    stream_usage = chunk_usage
                 if not chunk.choices:
                     continue
                 delta = chunk.choices[0].delta.content
                 if delta:
                     yield delta
-        except OpenAIError as exc:
-            raise _map_openai_error(exc) from exc
+        except asyncio.CancelledError:
+            record_attempt("error")
+            raise
+        except Exception as exc:
+            record_attempt("error")
+            if isinstance(exc, OpenAIError):
+                raise _map_openai_error(exc) from exc
+            raise
+        else:
+            record_attempt("success", stream_usage)
         finally:
+            # A consumer may stop early (for example at ``max_chars``) before
+            # the stream is exhausted; the provider call still happened.
+            if not attempt_recorded:
+                record_attempt("success", stream_usage)
             if stream is not None:
                 close = getattr(stream, "close", None)
                 if callable(close):
@@ -263,6 +404,23 @@ class OpenAICompatChat:
                         await close()
                     except Exception:
                         pass
+
+
+def _is_include_usage_rejection(error: Exception) -> bool:
+    """Identify the one fallback we allow: server rejects stream_options."""
+    if isinstance(error, (BadRequestError, UnprocessableEntityError)):
+        return True
+    text = str(error).lower()
+    return any(
+        marker in text
+        for marker in (
+            "stream_options",
+            "include_usage",
+            "stream options",
+            "unsupported parameter",
+            "unrecognized request argument",
+        )
+    )
 
 
 def _map_openai_error(error: OpenAIError) -> ProviderError:

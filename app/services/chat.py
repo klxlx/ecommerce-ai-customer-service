@@ -8,6 +8,7 @@ from time import perf_counter
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import usage as usage_service
 from app.core.errors import ProviderError, ProviderTimeoutError
 from app.core.metrics import MetricsRegistry
 from app.db.models import User
@@ -104,6 +105,11 @@ async def run_chat(
     prior_messages = await chat_repo.list_messages(session, conversation.id)
     history = [_llm_history_message(m) for m in prior_messages]
 
+    # One collector per turn. It is opened before the FAQ lookup so a query
+    # embedding used by the cache is attributable too; the switch off means no
+    # collector and therefore no ``usage`` key in the trace at all.
+    usage_service.start_collection(container.settings)
+
     # Persist the user message first.
     await chat_repo.add_message(session, conversation.id, "user", message)
     if metrics:
@@ -133,17 +139,21 @@ async def run_chat(
             if entry.kb_type == "product"
             else "policy_knowledge"
         )
+        trace_payload: dict = {
+            "semantic_cache": {
+                "hit": True,
+                "entry_id": entry.id,
+                "score": round(cache_hit.score, 4),
+            }
+        }
+        usage_trace = usage_service.current_trace()
+        if usage_trace is not None:
+            trace_payload["usage"] = usage_trace
         agent_run = await chat_repo.create_agent_run(
             session,
             conversation.id,
             intent,
-            {
-                "semantic_cache": {
-                    "hit": True,
-                    "entry_id": entry.id,
-                    "score": round(cache_hit.score, 4),
-                }
-            },
+            trace_payload,
         )
         cached_answer = style_cached_answer(
             entry.answer, entry.kb_type, message
@@ -528,6 +538,9 @@ async def _persist_result(
         "fc": result.get("fc"),
         "context": result.get("context_manifest"),
     }
+    usage_trace = usage_service.current_trace()
+    if usage_trace is not None:
+        trace["usage"] = usage_trace
     agent_run = await chat_repo.create_agent_run(session, conversation.id, intent, trace)
     await chat_repo.create_tool_call_log(
         session,

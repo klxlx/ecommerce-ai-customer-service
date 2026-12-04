@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
+from time import perf_counter
 from typing import Protocol
 
 import httpx
 
+from app.core import usage as usage_service
 from app.core.config import Settings
 from app.core.errors import (
     ProviderAuthenticationError,
@@ -75,6 +78,20 @@ class DashScopeReranker:
                 raise ProviderAuthenticationError(
                     "rerank", "DASHSCOPE_API_KEY is not configured"
                 )
+            started = perf_counter()
+
+            def record_attempt(status: str, payload: object = None) -> None:
+                input_tokens, output_tokens = usage_service.native_tokens(payload)
+                usage_service.record(
+                    provider="rerank",
+                    model=self._settings.rerank_model,
+                    purpose_name="rerank",
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    latency_ms=(perf_counter() - started) * 1000,
+                    status=status,
+                )
+
             try:
                 if self._client is not None:
                     data = await self._request(self._client, query, documents, top_n)
@@ -85,7 +102,11 @@ class DashScopeReranker:
                         data = await self._request(
                             client, query, documents, top_n
                         )
+            except asyncio.CancelledError:
+                record_attempt("error")
+                raise
             except httpx.HTTPError as exc:
+                record_attempt("error")
                 raise map_httpx_error("rerank", exc) from exc
 
             try:
@@ -98,9 +119,11 @@ class DashScopeReranker:
                     for item in data["output"]["results"]
                 ]
             except (KeyError, IndexError, TypeError, ValueError) as exc:
+                record_attempt("error")
                 raise ProviderInvalidRequestError(
                     "rerank", "invalid rerank response"
                 ) from exc
+            record_attempt("success", data.get("usage"))
             return sorted(
                 hits, key=lambda hit: hit.score, reverse=True
             )[: min(top_n, len(documents))]

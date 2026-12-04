@@ -17,6 +17,7 @@ from app.context.builder import (
     context_engine_enabled,
     retrieval_audit,
 )
+from app.core import usage as usage_service
 from app.core.errors import ProviderError
 from app.core.resilience import ResiliencePolicy, execute_stream_with_resilience
 from app.core.states import (
@@ -182,6 +183,7 @@ def _query_service_unavailable(
     }
 
 
+@usage_service.with_purpose("answer")
 async def _complete_answer(
     state: AgentState,
     messages: list[dict],

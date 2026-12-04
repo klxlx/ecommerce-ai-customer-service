@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.core import usage as usage_service
 from app.core.metrics import MetricsRegistry
 from app.tools.registry import public_tool_specs, tools_for_intent
 from app.tools.runtime import ToolResult, execute_tool
@@ -67,6 +68,7 @@ def _merge_evidence(
         evidence["order"] = data
 
 
+@usage_service.with_purpose("tool_planner")
 async def run_order_tool_loop(
     *,
     chat: Any,

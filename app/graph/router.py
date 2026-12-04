@@ -7,6 +7,7 @@ import re
 
 from pydantic import BaseModel, Field
 
+from app.core import usage as usage_service
 from app.prompts.router import (
     build_router_messages,
     build_router_repair_messages,
@@ -154,6 +155,7 @@ def parse_router_decision(text: str) -> RouterDecision | None:
     return RouterDecision(intent=intent, slots=slots)
 
 
+@usage_service.with_purpose("router")
 async def _complete_router(
     chat: ChatProvider, messages: list[dict], model: str | None
 ) -> str:

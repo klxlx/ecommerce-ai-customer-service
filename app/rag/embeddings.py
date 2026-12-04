@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 import unicodedata
 from contextlib import asynccontextmanager
+from time import perf_counter
 from typing import Protocol
 
 import httpx
 
+from app.core import usage as usage_service
 from app.core.config import Settings
 from app.core.errors import (
     ProviderAuthenticationError,
@@ -127,6 +130,22 @@ class DashScopeEmbeddings:
                 raise ProviderAuthenticationError(
                     "embedding", "DASHSCOPE_API_KEY is not configured"
                 )
+            started = perf_counter()
+
+            def record_attempt(status: str, payload: object = None) -> None:
+                if text_type != "query":
+                    return
+                input_tokens, output_tokens = usage_service.native_tokens(payload)
+                usage_service.record(
+                    provider="embedding",
+                    model=self._settings.embedding_model,
+                    purpose_name="embedding_query",
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    latency_ms=(perf_counter() - started) * 1000,
+                    status=status,
+                )
+
             try:
                 async with self._http_client() as client:
                     resp = await client.post(
@@ -147,7 +166,11 @@ class DashScopeEmbeddings:
                     )
                     resp.raise_for_status()
                     data = resp.json()
+            except asyncio.CancelledError:
+                record_attempt("error")
+                raise
             except httpx.HTTPError as exc:
+                record_attempt("error")
                 raise map_httpx_error("embedding", exc) from exc
 
             try:
@@ -157,15 +180,18 @@ class DashScopeEmbeddings:
                 )
                 vectors = [item["embedding"] for item in embeddings]
             except (KeyError, TypeError, ValueError) as exc:
+                record_attempt("error")
                 raise ProviderInvalidRequestError(
                     "embedding", "invalid embedding response"
                 ) from exc
             if len(vectors) != len(texts) or any(
                 len(vector) != self._dimension for vector in vectors
             ):
+                record_attempt("error")
                 raise ProviderInvalidRequestError(
                     "embedding", "unexpected embedding vector shape"
                 )
+            record_attempt("success", data.get("usage"))
             return vectors
 
         return await execute_with_resilience(
