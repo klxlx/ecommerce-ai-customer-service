@@ -86,6 +86,7 @@ def _register_routes(app: FastAPI) -> None:
     from app.api.routes import (
         admin_knowledge,
         admin_logs,
+        admin_usage,
         auth,
         chat,
         handoffs,
@@ -105,6 +106,11 @@ def _register_routes(app: FastAPI) -> None:
         admin_logs.router,
         prefix="/api/admin",
         tags=["admin-logs"],
+    )
+    app.include_router(
+        admin_usage.router,
+        prefix="/api/admin",
+        tags=["admin-usage"],
     )
     app.include_router(handoffs.router, prefix="/api/admin", tags=["handoffs"])
     app.include_router(weather_mcp.router, prefix="/mcp/weather", tags=["mcp"])

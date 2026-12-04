@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from time import perf_counter
 
@@ -13,6 +14,7 @@ from app.core.errors import ProviderError, ProviderTimeoutError
 from app.core.metrics import MetricsRegistry
 from app.db.models import User
 from app.db.repositories import chat as chat_repo
+from app.db.repositories import usage as usage_repo
 from app.graph.builder import Container, build_graph
 from app.graph.nodes import KNOWLEDGE_GAP_REPLY
 from app.graph.state import AgentState
@@ -34,6 +36,41 @@ PROVIDER_FAILURE_ANSWER = (
     "抱歉，智能客服系统暂时繁忙，您的请求已记录，请稍后重试。"
 )
 DUPLICATE_TICKET_REPLY = "您反馈的这个问题已经在处理中，请稍候。"
+
+_LOGGER = logging.getLogger(__name__)
+
+
+async def _persist_usage(
+    session: AsyncSession,
+    *,
+    conversation_id: int,
+    agent_run_id: int,
+    usage_trace: dict | None,
+    container: Container,
+) -> None:
+    """Write usage rows beside an AgentRun without ever failing the reply."""
+    if not usage_trace:
+        return
+    records = usage_trace.get("records") or []
+    if not records:
+        return
+    try:
+        # A savepoint keeps a failed insert from poisoning the outer transaction
+        # that still has to commit the user/assistant messages and AgentRun.
+        async with session.begin_nested():
+            await usage_repo.insert_usage_records(
+                session,
+                conversation_id=conversation_id,
+                agent_run_id=agent_run_id,
+                records=list(records),
+                settings=container.settings,
+            )
+    except Exception:  # noqa: BLE001 - usage persistence is best effort
+        _LOGGER.warning(
+            "model usage persistence failed for agent_run=%s",
+            agent_run_id,
+            exc_info=True,
+        )
 
 
 def _llm_history_message(message) -> dict:
@@ -154,6 +191,13 @@ async def run_chat(
             conversation.id,
             intent,
             trace_payload,
+        )
+        await _persist_usage(
+            session,
+            conversation_id=conversation.id,
+            agent_run_id=agent_run.id,
+            usage_trace=trace_payload.get("usage"),
+            container=container,
         )
         cached_answer = style_cached_answer(
             entry.answer, entry.kb_type, message
@@ -542,6 +586,13 @@ async def _persist_result(
     if usage_trace is not None:
         trace["usage"] = usage_trace
     agent_run = await chat_repo.create_agent_run(session, conversation.id, intent, trace)
+    await _persist_usage(
+        session,
+        conversation_id=conversation.id,
+        agent_run_id=agent_run.id,
+        usage_trace=usage_trace,
+        container=container,
+    )
     await chat_repo.create_tool_call_log(
         session,
         agent_run.id,

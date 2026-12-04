@@ -40,10 +40,18 @@ class Settings(BaseSettings):
     )
     chat_api_key: str = Field(default="", validation_alias="CHAT_API_KEY")
 
-    # Per-turn model usage collection. Records go to AgentRun.trace only; the
-    # switch is on by default and never changes the answer or SSE protocol.
+    # Per-turn model usage collection. A copy stays in AgentRun.trace and rows
+    # are snapshotted into model_usage_records; the switch never changes answers.
     usage_tracking_enabled: bool = Field(
         default=True, validation_alias="USAGE_TRACKING_ENABLED"
+    )
+    # model -> (input_micros_per_1k, output_micros_per_1k). Micros are integer
+    # CNY millionths; an absent model is unpriced and its cost stays null.
+    usage_model_prices: dict[str, tuple[int, int]] = Field(
+        default_factory=dict, validation_alias="USAGE_MODEL_PRICES"
+    )
+    usage_price_version: str = Field(
+        default="2026-12", validation_alias="USAGE_PRICE_VERSION"
     )
 
     # Read-only weather MCP for the chitchat agent.

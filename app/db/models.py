@@ -12,6 +12,7 @@ from decimal import Decimal
 from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -444,6 +445,49 @@ class ToolCallLog(Base):
     )
 
     agent_run: Mapped["AgentRun"] = relationship(back_populates="tool_calls")
+
+
+class ModelUsageRecord(Base):
+    """Immutable per-call usage snapshot written beside an AgentRun."""
+
+    __tablename__ = "model_usage_records"
+    __table_args__ = (
+        Index(
+            "ix_model_usage_records_conversation_created",
+            "conversation_id",
+            "created_at",
+        ),
+        Index("ix_model_usage_records_created_at", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    agent_run_id: Mapped[int] = mapped_column(
+        ForeignKey("agent_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    purpose: Mapped[str] = mapped_column(String(32), nullable=False)
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    latency_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    usage_missing: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
+    unit_input_micros_per_1k: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    unit_output_micros_per_1k: Mapped[int | None] = mapped_column(
+        Integer, nullable=True
+    )
+    cost_micros: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    price_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default="now()", nullable=False
+    )
 
 
 class HandoffTicket(Base, TimestampMixin):
