@@ -92,10 +92,36 @@ class CacheHit:
     score: float
 
 
+# Strong facts (order/after-sale progress, price, stock) change per customer or
+# per minute and must never be answered from a curated FAQ. This check runs
+# before lookup; it is intentionally narrower than _BLOCKED so static policy
+# questions such as "退款多久到账" and "物流长时间不更新怎么办" stay cacheable.
+_STRONG_FACT = re.compile(
+    r"(?:我的|我买的|买的那|那单|这单|订单号|订单\s*[a-z0-9-]{4,}|"
+    r"这笔订单|刚才那单|快递单号\s*[:：]?\s*[a-z0-9]{6,})"
+    r"|(?:(?:订单|物流|快递|发货|包裹).{0,8}"
+    r"(?:到哪|到哪儿|进度|状态|什么时候|何时|到货|签收|发出))"
+    r"|(?:(?:退款|退货|售后|换货|维修).{0,10}"
+    r"(?:进度|到哪|哪一步|到账了吗|到账没|处理到))"
+    r"|(?:退货(?!退款).{0,12}(?:多久|什么时候|几天).{0,6}到账)"
+    r"|(?:多少钱|价格|售价|价位|便宜|优惠|折扣|贵不贵|少点|讲价|最低价)"
+    r"|(?:有货|库存|现货|缺货|还有吗|没货)",
+    re.IGNORECASE,
+)
+
+
+def is_strong_fact(message: str) -> bool:
+    """True for questions that must be answered live, never from FAQ cache."""
+    text = " ".join((message or "").split())
+    return bool(_STRONG_FACT.search(text))
+
+
 def should_lookup(message: str) -> bool:
     """Only try the FAQ cache for non-personal, non-dynamic questions."""
     text = " ".join((message or "").split())
     if len(text) < 4 or len(text) > 160:
+        return False
+    if is_strong_fact(text):
         return False
     if _BLOCKED.search(text):
         return False

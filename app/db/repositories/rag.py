@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from sqlalchemy import or_, select
+from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -28,6 +29,21 @@ _STOPWORDS = frozenset(
     }
 )
 MAX_KEYWORD_TERMS = 8
+_CONNECTION_ERROR_NAMES = frozenset({"OperationalError", "InterfaceError"})
+
+
+def is_db_connection_error(error: BaseException) -> bool:
+    """True only for connection-layer database failures.
+
+    Business query errors (bad SQL, missing column, constraint violations) must
+    keep propagating; they are bugs, not an unavailable database.
+    """
+    if isinstance(error, (OperationalError, InterfaceError)):
+        return True
+    if type(error).__name__ in _CONNECTION_ERROR_NAMES:
+        return True
+    original = getattr(error, "orig", None)
+    return type(original).__name__ in _CONNECTION_ERROR_NAMES
 
 
 def keyword_terms(query: str) -> list[str]:

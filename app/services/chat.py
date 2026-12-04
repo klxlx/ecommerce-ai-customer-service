@@ -111,12 +111,18 @@ async def run_chat(
 
     # Curated FAQ cache is checked before the graph. It never caches dynamic
     # order/after-sale/price answers and never stores model-generated answers.
+    # Strong facts are rejected before the lookup call, not inside it, so no
+    # cached answer can be selected even when a similar entry exists.
     try:
-        cache_hit = await semantic_cache_service.lookup(
-            session,
-            message,
-            container.cache_embeddings or container.providers.embeddings,
-            container.settings,
+        cache_hit = (
+            None
+            if semantic_cache_service.is_strong_fact(message)
+            else await semantic_cache_service.lookup(
+                session,
+                message,
+                container.cache_embeddings or container.providers.embeddings,
+                container.settings,
+            )
         )
     except Exception:  # noqa: BLE001 - the cache must never break the turn
         cache_hit = None

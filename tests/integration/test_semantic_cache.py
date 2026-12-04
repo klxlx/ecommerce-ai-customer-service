@@ -137,6 +137,68 @@ async def test_dynamic_order_question_never_uses_cache(db_session):
 
 
 @pytest.mark.anyio
+async def test_strong_fact_never_uses_cache_even_with_matching_entry(
+    db_session, monkeypatch
+):
+    await create_user(db_session, "cache-strong-fact-user")
+    embeddings = FakeEmbeddings()
+    stale_answer = "这是旧缓存答案，绝不应出现在强事实回答里。"
+    await cache_service.import_entries(
+        db_session,
+        [
+            {
+                "question": "我的订单到哪了？",
+                "answer": stale_answer,
+                "kb_type": "policy",
+                "sources": [],
+            }
+        ],
+        embeddings,
+    )
+    await db_session.commit()
+
+    lookup_calls: list[str] = []
+    original_lookup = cache_service.lookup
+
+    async def spy_lookup(*args, **kwargs):
+        lookup_calls.append("lookup")
+        return await original_lookup(*args, **kwargs)
+
+    monkeypatch.setattr(cache_service, "lookup", spy_lookup)
+
+    chat = CountingChat()
+    container = Container(
+        chat=chat,
+        providers=Providers(embeddings=embeddings, rerank=FakeReranker()),
+        settings=get_settings(),
+    )
+    app = create_app(
+        settings=get_settings(),
+        session_factory=create_session_factory(get_settings().database_url),
+    )
+    app.dependency_overrides[get_container] = lambda: container
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        token = await _login(client, "cache-strong-fact-user")
+        conversation = (
+            await client.post(
+                "/api/conversations", json={}, headers=_auth(token)
+            )
+        ).json()
+        response = await client.post(
+            f"/api/conversations/{conversation['id']}/messages",
+            json={"content": "我的订单到哪了？"},
+            headers=_auth(token),
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["cached"] is False
+    assert stale_answer not in body["answer"]
+    assert lookup_calls == []
+
+
+@pytest.mark.anyio
 async def test_cache_entry_is_cleared_on_knowledge_change(db_session):
     embeddings = FakeEmbeddings()
     await cache_service.import_entries(

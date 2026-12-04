@@ -19,6 +19,7 @@ from app.context.builder import (
 )
 from app.core.errors import ProviderError
 from app.core.resilience import ResiliencePolicy, execute_stream_with_resilience
+from app.core.states import KNOWLEDGE_RETRIEVAL_UNAVAILABLE_REASON
 from app.graph.router import (
     extract_order_no,
     is_after_sale_progress_query,
@@ -45,9 +46,11 @@ from app.prompts.answer import (
 from app.prompts.chitchat import build_chitchat_messages, build_chitchat_pack
 from app.prompts.tool_planner import build_tool_planner_messages
 from app.rag.retriever import (
+    DEGRADE_REASON_DB_UNAVAILABLE,
     DEGRADE_REASON_EMBEDDING_FAILED,
     DEGRADE_REASON_VECTOR_FAILED,
     RETRIEVAL_MODE_HYBRID,
+    RETRIEVAL_MODE_UNAVAILABLE,
 )
 from app.schemas.after_sales import AfterSaleFact
 from app.schemas.catalog import AmbiguousProduct, ProductFact
@@ -83,6 +86,9 @@ KNOWLEDGE_GAP_REPLY = (
 )
 
 KNOWLEDGE_GAP_HANDOFF_REASON = "knowledge_unavailable"
+KNOWLEDGE_RETRIEVAL_UNAVAILABLE_REPLY = (
+    "抱歉，知识检索服务暂时不可用，已为您转人工处理，请稍候。"
+)
 RETRIEVAL_DEGRADED_HANDOFF_REASON = (
     "检索服务降级，未能完成语义检索（mode={mode}, reason={reason}）"
 )
@@ -305,6 +311,9 @@ def _knowledge_unavailable(
     retrieval_mode: str = "",
     degraded_reason: str = "",
     empty: bool = False,
+    intent: str = "knowledge_gap",
+    answer: str = KNOWLEDGE_GAP_REPLY,
+    handoff_reason: str | None = None,
 ) -> dict:
     knowledge_evidence: dict[str, object] = {
         "kb_type": kb_type,
@@ -316,11 +325,12 @@ def _knowledge_unavailable(
         knowledge_evidence["retrieval"] = retrieval_audit(
             retrieval_mode, degraded_reason, empty=empty
         )
-    handoff_reason = KNOWLEDGE_GAP_HANDOFF_REASON
-    if degraded_reason in _RETRIEVAL_DEGRADED_REASONS:
-        handoff_reason = RETRIEVAL_DEGRADED_HANDOFF_REASON.format(
-            mode=retrieval_mode, reason=degraded_reason
-        )
+    if handoff_reason is None:
+        handoff_reason = KNOWLEDGE_GAP_HANDOFF_REASON
+        if degraded_reason in _RETRIEVAL_DEGRADED_REASONS:
+            handoff_reason = RETRIEVAL_DEGRADED_HANDOFF_REASON.format(
+                mode=retrieval_mode, reason=degraded_reason
+            )
     tool_evidence = {
         **state.get("tool_evidence", {}),
         "knowledge": knowledge_evidence,
@@ -329,8 +339,8 @@ def _knowledge_unavailable(
     handoff_state["sources"] = []
     handoff_state["tool_evidence"] = tool_evidence
     return {
-        "intent": "knowledge_gap",
-        "answer": KNOWLEDGE_GAP_REPLY,
+        "intent": intent,
+        "answer": answer,
         "sources": [],
         "tool_evidence": tool_evidence,
         "handoff": _build_handoff(handoff_state, handoff_reason),
@@ -593,12 +603,29 @@ async def knowledge_node(state: AgentState) -> dict:
             status="retrieval_failed",
         )
     if result.is_empty:
+        retrieval_mode = getattr(result, "retrieval_mode", "")
+        degraded_reason = getattr(result, "degraded_reason", "")
+        if (
+            retrieval_mode == RETRIEVAL_MODE_UNAVAILABLE
+            and degraded_reason == DEGRADE_REASON_DB_UNAVAILABLE
+        ):
+            return _knowledge_unavailable(
+                state,
+                kb_type=kb_type,
+                status="retrieval_unavailable",
+                retrieval_mode=retrieval_mode,
+                degraded_reason=degraded_reason,
+                empty=True,
+                intent="handoff",
+                answer=KNOWLEDGE_RETRIEVAL_UNAVAILABLE_REPLY,
+                handoff_reason=KNOWLEDGE_RETRIEVAL_UNAVAILABLE_REASON,
+            )
         return _knowledge_unavailable(
             state,
             kb_type=kb_type,
             status="not_found",
-            retrieval_mode=getattr(result, "retrieval_mode", ""),
-            degraded_reason=getattr(result, "degraded_reason", ""),
+            retrieval_mode=retrieval_mode,
+            degraded_reason=degraded_reason,
             empty=True,
         )
 

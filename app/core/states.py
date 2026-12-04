@@ -48,6 +48,10 @@ class HandoffStatus(StrEnum):
     RESOLVED = "resolved"
 
 
+# Handoff reason used when the knowledge store itself is unreachable.
+KNOWLEDGE_RETRIEVAL_UNAVAILABLE_REASON = "知识检索服务不可用，已转人工"
+
+
 class ProviderStatus(StrEnum):
     AVAILABLE = "available"
     DEGRADED = "degraded"

@@ -27,6 +27,7 @@ MAX_CONTEXT_CHARS = 12_000
 RETRIEVAL_MODE_HYBRID = "hybrid"
 RETRIEVAL_MODE_VECTOR_ONLY = "vector_only"
 RETRIEVAL_MODE_KEYWORD_ONLY = "keyword_only"
+RETRIEVAL_MODE_UNAVAILABLE = "unavailable"
 
 DEGRADE_REASON_EXCEPTION = "exception"
 DEGRADE_REASON_TIMEOUT = "timeout"
@@ -34,6 +35,7 @@ DEGRADE_REASON_EMPTY = "empty"
 DEGRADE_REASON_EMBEDDING_FAILED = "embedding_failed"
 DEGRADE_REASON_VECTOR_FAILED = "vector_failed"
 DEGRADE_REASON_NO_RESULT = "no_result"
+DEGRADE_REASON_DB_UNAVAILABLE = "db_unavailable"
 
 RERANK_DEGRADED_METRIC = "rag.rerank.degraded.total"
 
@@ -218,6 +220,21 @@ async def _rerank_candidates(
     return ranked, ""
 
 
+def _db_unavailable_outcome(started_at: float, stage: str) -> RetrievalOutcome:
+    """Return an explicit unavailable outcome; never fake sources or a gap."""
+    elapsed_ms = (time.monotonic() - started_at) * 1000
+    logger.warning(
+        "retrieval unavailable: reason=%s stage=%s elapsed_ms=%.1f",
+        DEGRADE_REASON_DB_UNAVAILABLE,
+        stage,
+        elapsed_ms,
+    )
+    return RetrievalOutcome(
+        retrieval_mode=RETRIEVAL_MODE_UNAVAILABLE,
+        degraded_reason=DEGRADE_REASON_DB_UNAVAILABLE,
+    )
+
+
 async def _keyword_fallback(
     session: AsyncSession,
     query: str,
@@ -229,7 +246,12 @@ async def _keyword_fallback(
     started_at: float,
 ) -> RetrievalOutcome:
     """Answer from literal keyword recall when the vector path is unusable."""
-    hits = await rag_repo.keyword_recall(session, query, kb_type, k)
+    try:
+        hits = await rag_repo.keyword_recall(session, query, kb_type, k)
+    except Exception as exc:  # noqa: BLE001 - classify, do not swallow
+        if rag_repo.is_db_connection_error(exc):
+            return _db_unavailable_outcome(started_at, "keyword_recall")
+        raise
     elapsed_ms = (time.monotonic() - started_at) * 1000
     logger.warning(
         "retrieval degraded to keyword_only: reason=%s terms=%d hits=%d "
@@ -300,14 +322,47 @@ async def retrieve_parent_context(
     rerank_k: int = 5,
     max_context_chars: int = MAX_CONTEXT_CHARS,
 ) -> RetrievalOutcome:
+    """Retrieval boundary: database outages never escape as HTTP 500s.
+
+    Connection-layer failures become an explicit ``unavailable`` outcome with no
+    sources and no partial context. Every other exception keeps propagating.
+    """
+    started_at = time.monotonic()
+    try:
+        return await _retrieve_parent_context(
+            session,
+            query,
+            kb_type,
+            providers,
+            recall_k=recall_k,
+            rerank_k=rerank_k,
+            max_context_chars=max_context_chars,
+            started_at=started_at,
+        )
+    except Exception as exc:  # noqa: BLE001 - only connection errors are captured
+        if rag_repo.is_db_connection_error(exc):
+            return _db_unavailable_outcome(started_at, "expand")
+        raise
+
+
+async def _retrieve_parent_context(
+    session: AsyncSession,
+    query: str,
+    kb_type: str,
+    providers: Providers,
+    recall_k: int = 12,
+    rerank_k: int = 5,
+    max_context_chars: int = MAX_CONTEXT_CHARS,
+    started_at: float | None = None,
+) -> RetrievalOutcome:
     """Run the full online retrieval pipeline for ``query`` against ``kb_type``.
 
     Embedding and vector failures degrade this query to literal keyword recall
     (``keyword_only``) instead of failing the answer. Rerank failures degrade to
     vector order (``vector_only``). Keyword recall failures are not caught: a
-    broken database still surfaces as a retrieval failure, not a knowledge gap.
+    broken database is reported as ``unavailable`` by the boundary above.
     """
-    started_at = time.monotonic()
+    started_at = time.monotonic() if started_at is None else started_at
     try:
         vector = await providers.embeddings.embed_query(query)
     except (ProviderTimeoutError, TimeoutError):
@@ -333,7 +388,9 @@ async def retrieve_parent_context(
 
     try:
         recalled = await rag_repo.vector_recall(session, vector, kb_type, recall_k)
-    except Exception:  # noqa: BLE001 - vector recall failure uses keyword recall
+    except Exception as exc:  # noqa: BLE001 - classify, then degrade or re-raise
+        if rag_repo.is_db_connection_error(exc):
+            return _db_unavailable_outcome(started_at, "vector_recall")
         return await _keyword_fallback(
             session,
             query,
