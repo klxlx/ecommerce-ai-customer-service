@@ -10,7 +10,7 @@ import { renderWithProviders } from "../../test/render";
 import {
   listConversationUsage,
   listLogs,
-  type ConversationUsage,
+  listUserUsage,
   type OperationalLogItem,
   type OperationalLogPage,
 } from "../../api/admin";
@@ -19,11 +19,14 @@ import { LogsPage } from "./LogsPage";
 vi.mock("../../api/admin", () => ({
   listConversationUsage: vi.fn(),
   listLogs: vi.fn(),
+  listUserUsage: vi.fn(),
 }));
 
 const mockedListLogs = listLogs as unknown as ReturnType<typeof vi.fn>;
 const mockedListConversationUsage =
   listConversationUsage as unknown as ReturnType<typeof vi.fn>;
+const mockedListUserUsage =
+  listUserUsage as unknown as ReturnType<typeof vi.fn>;
 
 function logItem(
   overrides: Partial<OperationalLogItem> = {},
@@ -77,6 +80,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mockedListLogs.mockResolvedValue(page());
   mockedListConversationUsage.mockResolvedValue([]);
+  mockedListUserUsage.mockResolvedValue([]);
 });
 
 describe("LogsPage", () => {
@@ -292,6 +296,43 @@ describe("LogsPage", () => {
     }
     expect(within(row).getByText("0.0016")).toBeInTheDocument();
     expect(mockedListConversationUsage).toHaveBeenCalledWith({
+      start_at: expect.any(String),
+      end_at: expect.any(String),
+    });
+  });
+
+  it("switches to the per-user view without losing the date range", async () => {
+    mockedListUserUsage.mockResolvedValue([
+      {
+        user_id: 7,
+        calls: 4,
+        input_tokens: 300,
+        output_tokens: 30,
+        cost_micros: 2500,
+        missing_calls: 0,
+        unpriced_calls: 2,
+      },
+    ]);
+    renderWithProviders(<LogsPage />);
+    await screen.findByText("知识检索");
+    await userEvent.click(screen.getByRole("button", { name: "总消耗" }));
+
+    const conversationTab = screen.getByRole("tab", { name: "按会话" });
+    const userTab = screen.getByRole("tab", { name: "按用户" });
+    expect(conversationTab).toHaveAttribute("aria-selected", "true");
+    expect(userTab).toHaveAttribute("aria-selected", "false");
+
+    await userEvent.click(userTab);
+
+    const user = await screen.findByText("user #7", { selector: "td" });
+    const row = user.closest("tr");
+    if (row === null) {
+      throw new Error("usage user is not inside a table row");
+    }
+    expect(within(row).getByText("0.0025")).toBeInTheDocument();
+    expect(within(row).getByText("2")).toBeInTheDocument();
+    expect(userTab).toHaveAttribute("aria-selected", "true");
+    expect(mockedListUserUsage).toHaveBeenCalledWith({
       start_at: expect.any(String),
       end_at: expect.any(String),
     });

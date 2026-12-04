@@ -241,6 +241,18 @@ export interface ConversationUsageQuery {
   end_at?: string;
 }
 
+export interface UserUsage {
+  user_id: number;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_micros: number | null;
+  missing_calls: number;
+  unpriced_calls: number;
+}
+
+export type UserUsageQuery = ConversationUsageQuery;
+
 export interface OperationalLogPage {
   items: OperationalLogItem[];
   total: number;
@@ -396,5 +408,17 @@ export async function listConversationUsage(
   const search = params.toString();
   return apiFetch<ConversationUsage[]>(
     `/api/admin/usage/conversations${search ? `?${search}` : ""}`,
+  );
+}
+
+export async function listUserUsage(
+  query: UserUsageQuery = {},
+): Promise<UserUsage[]> {
+  const params = new URLSearchParams();
+  if (query.start_at) params.set("start_at", query.start_at);
+  if (query.end_at) params.set("end_at", query.end_at);
+  const search = params.toString();
+  return apiFetch<UserUsage[]>(
+    `/api/admin/usage/users${search ? `?${search}` : ""}`,
   );
 }

@@ -11,12 +11,14 @@ import {
 import {
   listConversationUsage,
   listLogs,
+  listUserUsage,
   type AfterSaleStatus,
   type ConversationUsage,
   type OperationalLogItem,
   type OperationalLogQuery,
   type RetrievalResult,
   type RunStatus,
+  type UserUsage,
 } from "../../api/admin";
 
 interface FilterForm {
@@ -88,29 +90,54 @@ const HANDOFF_REASON_LABELS: Record<string, string> = {
   other: "其他原因",
 };
 
+type UsageView = "conversations" | "users";
+type UsageRow = ConversationUsage | UserUsage;
+
+function isUserUsage(row: UsageRow): row is UserUsage {
+  return "user_id" in row;
+}
+
 export function LogsPage() {
   const [filters, setFilters] = useState<FilterForm>(EMPTY_FILTERS);
   const [query, setQuery] = useState<OperationalLogQuery>(DEFAULT_QUERY);
   const [usageOpen, setUsageOpen] = useState(false);
+  const [usageView, setUsageView] = useState<UsageView>("conversations");
   const [usageStart, setUsageStart] = useState<string>(todayInputValue);
   const [usageEnd, setUsageEnd] = useState<string>(todayInputValue);
   const { data, isLoading, error } = useQuery({
     queryKey: ["admin", "logs", query],
     queryFn: () => listLogs(query),
   });
-  const {
-    data: usageData,
-    isLoading: usageLoading,
-    error: usageError,
-  } = useQuery({
+  const conversationUsageQuery = useQuery({
     queryKey: ["admin", "usage", "conversations", usageStart, usageEnd],
     queryFn: () =>
       listConversationUsage({
         start_at: localDayStartIso(usageStart),
         end_at: localDayEndIso(usageEnd),
       }),
-    enabled: usageOpen,
+    enabled: usageOpen && usageView === "conversations",
   });
+  const userUsageQuery = useQuery({
+    queryKey: ["admin", "usage", "users", usageStart, usageEnd],
+    queryFn: () =>
+      listUserUsage({
+        start_at: localDayStartIso(usageStart),
+        end_at: localDayEndIso(usageEnd),
+      }),
+    enabled: usageOpen && usageView === "users",
+  });
+  const usageData: UsageRow[] =
+    usageView === "conversations"
+      ? (conversationUsageQuery.data ?? [])
+      : (userUsageQuery.data ?? []);
+  const usageLoading =
+    usageView === "conversations"
+      ? conversationUsageQuery.isLoading
+      : userUsageQuery.isLoading;
+  const usageError =
+    usageView === "conversations"
+      ? conversationUsageQuery.error
+      : userUsageQuery.error;
 
   function update<K extends keyof FilterForm>(
     key: K,
@@ -172,7 +199,10 @@ export function LogsPage() {
         <button
           className="btn btn-secondary"
           type="button"
-          onClick={() => setUsageOpen(true)}
+          onClick={() => {
+            setUsageView("conversations");
+            setUsageOpen(true);
+          }}
         >
           <Wallet size={15} />
           总消耗
@@ -409,12 +439,14 @@ export function LogsPage() {
 
       {usageOpen && (
         <TotalUsageModal
+          view={usageView}
+          onViewChange={setUsageView}
           startDate={usageStart}
           endDate={usageEnd}
           onStartDateChange={setUsageStart}
           onEndDateChange={setUsageEnd}
           onClose={() => setUsageOpen(false)}
-          rows={usageData ?? []}
+          rows={usageData}
           isLoading={usageLoading}
           error={usageError}
         />
@@ -424,6 +456,8 @@ export function LogsPage() {
 }
 
 function TotalUsageModal({
+  view,
+  onViewChange,
   startDate,
   endDate,
   onStartDateChange,
@@ -433,12 +467,14 @@ function TotalUsageModal({
   isLoading,
   error,
 }: {
+  view: UsageView;
+  onViewChange: (view: UsageView) => void;
   startDate: string;
   endDate: string;
   onStartDateChange: (value: string) => void;
   onEndDateChange: (value: string) => void;
   onClose: () => void;
-  rows: ConversationUsage[];
+  rows: UsageRow[];
   isLoading: boolean;
   error: unknown;
 }) {
@@ -474,7 +510,11 @@ function TotalUsageModal({
         <div className="return-modal-header">
           <div>
             <h2 id="usage-modal-title">总消耗</h2>
-            <p>按会话汇总所选日期范围内的模型调用与已定价成本。</p>
+            <p>
+              {view === "conversations"
+                ? "按会话汇总所选日期范围内的模型调用与已定价成本。"
+                : "按用户汇总所选日期范围内的模型调用与已定价成本。"}
+            </p>
           </div>
           <button
             className="btn btn-ghost"
@@ -486,6 +526,34 @@ function TotalUsageModal({
           </button>
         </div>
         <div className="return-modal-body">
+          <div
+            role="tablist"
+            aria-label="总消耗视图"
+            style={{ display: "flex", gap: 8, marginBottom: 16 }}
+          >
+            <button
+              role="tab"
+              type="button"
+              aria-selected={view === "conversations"}
+              className={
+                view === "conversations" ? "btn btn-primary" : "btn btn-secondary"
+              }
+              onClick={() => onViewChange("conversations")}
+            >
+              按会话
+            </button>
+            <button
+              role="tab"
+              type="button"
+              aria-selected={view === "users"}
+              className={
+                view === "users" ? "btn btn-primary" : "btn btn-secondary"
+              }
+              onClick={() => onViewChange("users")}
+            >
+              按用户
+            </button>
+          </div>
           <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
             <FilterInput
               label="开始日期"
@@ -521,7 +589,7 @@ function TotalUsageModal({
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>会话</th>
+                      <th>{view === "users" ? "用户" : "会话"}</th>
                       <th>调用数</th>
                       <th>输入</th>
                       <th>输出</th>
@@ -530,16 +598,25 @@ function TotalUsageModal({
                     </tr>
                   </thead>
                   <tbody>
-                    {visibleRows.map((row) => (
-                      <tr key={row.conversation_id}>
-                        <td>conversation #{row.conversation_id}</td>
-                        <td>{row.calls}</td>
-                        <td>{row.input_tokens}</td>
-                        <td>{row.output_tokens}</td>
-                        <td>{formatCnyValue(row.cost_micros)}</td>
-                        <td>{row.unpriced_calls}</td>
-                      </tr>
-                    ))}
+                    {visibleRows.map((row) => {
+                      const key = isUserUsage(row)
+                        ? `user-${row.user_id}`
+                        : `conversation-${row.conversation_id}`;
+                      return (
+                        <tr key={key}>
+                          <td>
+                            {isUserUsage(row)
+                              ? `user #${row.user_id}`
+                              : `conversation #${row.conversation_id}`}
+                          </td>
+                          <td>{row.calls}</td>
+                          <td>{row.input_tokens}</td>
+                          <td>{row.output_tokens}</td>
+                          <td>{formatCnyValue(row.cost_micros)}</td>
+                          <td>{row.unpriced_calls}</td>
+                        </tr>
+                      );
+                    })}
                     <tr>
                       <td>合计</td>
                       <td>{totals.calls}</td>
