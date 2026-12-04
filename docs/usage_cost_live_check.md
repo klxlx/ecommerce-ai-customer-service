@@ -64,6 +64,12 @@ total_cost_micros = 1551
 - 要统计全量成本，还需要补 `text-embedding-v4` 与 `gte-rerank-v2` 的单价；这两类走的是另一套计费表，不能直接沿用 token 单价。
 - 该会话保留在开发库，可用 `GET /api/admin/usage/conversations?conversation_id=100` 复核。
 
+## 一次对话多少钱
+
+以 2026-12-04 这次真实计费会话为例：**6 次模型调用、11356 输入 token、233 输出 token、1551 微元，约 0.0016 元**。
+
+这 1551 微元只覆盖已定价的 router、answer、sentinel 三次 `qwen-flash` 调用；两次 embedding 与一次 rerank 未定价，因此 `unpriced_calls=3`。**embedding 与 rerank 未定价，这是已定价部分的成本，不是全量。**
+
 ## 复现
 
 用 `app.bootstrap.build_container(get_settings())` 构建真实 provider，再对一条新建会话调用 `app.services.chat.run_chat(...)`，然后查 `model_usage_records` 或聚合接口即可。脚本是一次性核对用的，没有入库；测试里对应的断言在 `tests/integration/test_model_usage.py`，但那组用 Fake provider，不产生真实花费。
