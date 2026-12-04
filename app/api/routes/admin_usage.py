@@ -28,6 +28,10 @@ class ConversationUsage(UsageAggregate):
     conversation_id: int
 
 
+class UserUsage(UsageAggregate):
+    user_id: int
+
+
 class DailyUsage(UsageAggregate):
     date: date
 
@@ -52,6 +56,26 @@ async def usage_by_conversation(
         conversation_id=conversation_id,
     )
     return [ConversationUsage(**row) for row in rows]
+
+
+@router.get(
+    "/usage/users",
+    response_model=list[UserUsage],
+    summary="按用户聚合模型用量",
+)
+async def usage_by_user(
+    start_at: datetime | None = Query(default=None),
+    end_at: datetime | None = Query(default=None),
+    _admin: User = Depends(rate_limit_admin),
+    session: AsyncSession = Depends(get_session),
+) -> list[UserUsage]:
+    """Return per-user totals, cost descending with all-unpriced users last."""
+    rows = await usage_repo.aggregate_by_user(
+        session,
+        start_at=start_at,
+        end_at=end_at,
+    )
+    return [UserUsage(**row) for row in rows]
 
 
 @router.get(
