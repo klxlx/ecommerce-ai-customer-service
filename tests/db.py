@@ -16,6 +16,7 @@ from app.core.config import get_settings
 from app.db.session import create_session_factory
 
 TABLES = [
+    "model_usage_records",
     "tool_call_logs",
     "agent_runs",
     "return_analyses",

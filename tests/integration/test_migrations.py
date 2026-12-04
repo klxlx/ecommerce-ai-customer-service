@@ -29,6 +29,7 @@ REQUIRED_TABLES = {
     "logistics_events",
     "agent_runs",
     "tool_call_logs",
+    "model_usage_records",
     "handoff_tickets",
     "return_analyses",
     "semantic_cache",
@@ -552,6 +553,63 @@ async def test_upgrade_0004_rejects_incomplete_document_table():
             match="knowledge_documents exists but is missing required columns",
         ):
             command.upgrade(config, "head")
+    finally:
+        _reset_schema_to_head()
+
+
+@pytest.mark.anyio
+async def test_model_usage_records_upgrade_and_downgrade():
+    _reset_schema_to_head()
+    try:
+        columns = await _table_columns("model_usage_records")
+        assert {
+            "id",
+            "conversation_id",
+            "agent_run_id",
+            "provider",
+            "model",
+            "purpose",
+            "input_tokens",
+            "output_tokens",
+            "latency_ms",
+            "status",
+            "usage_missing",
+            "unit_input_micros_per_1k",
+            "unit_output_micros_per_1k",
+            "cost_micros",
+            "price_version",
+            "created_at",
+        } <= columns
+        indexes = await _table_indexes("model_usage_records")
+        assert {
+            "ix_model_usage_records_conversation_created",
+            "ix_model_usage_records_created_at",
+        } <= {name for name, _ in indexes}
+
+        factory = create_session_factory(get_settings().database_url)
+        async with factory() as session:
+            nullability = (
+                await session.execute(
+                    text(
+                        "SELECT column_name, is_nullable, data_type "
+                        "FROM information_schema.columns "
+                        "WHERE table_name = 'model_usage_records' "
+                        "AND column_name IN "
+                        "('price_version', 'cost_micros')"
+                    )
+                )
+            ).fetchall()
+        by_name = {row.column_name: row for row in nullability}
+        assert by_name["price_version"].is_nullable == "NO"
+        assert by_name["cost_micros"].is_nullable == "YES"
+        assert by_name["cost_micros"].data_type == "bigint"
+
+        config = _alembic_config()
+        command.downgrade(config, "0011")
+        assert await _table_columns("model_usage_records") == set()
+
+        command.upgrade(config, "head")
+        assert "cost_micros" in await _table_columns("model_usage_records")
     finally:
         _reset_schema_to_head()
 
