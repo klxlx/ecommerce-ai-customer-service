@@ -243,6 +243,7 @@ export interface ConversationUsageQuery {
 
 export interface UserUsage {
   user_id: number;
+  username: string;
   calls: number;
   input_tokens: number;
   output_tokens: number;

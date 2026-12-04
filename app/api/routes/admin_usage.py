@@ -30,6 +30,7 @@ class ConversationUsage(UsageAggregate):
 
 class UserUsage(UsageAggregate):
     user_id: int
+    username: str
 
 
 class DailyUsage(UsageAggregate):
@@ -69,7 +70,7 @@ async def usage_by_user(
     _admin: User = Depends(rate_limit_admin),
     session: AsyncSession = Depends(get_session),
 ) -> list[UserUsage]:
-    """Return per-user totals, cost descending with all-unpriced users last."""
+    """Return per-user totals with username, cost descending with unpriced users last."""
     rows = await usage_repo.aggregate_by_user(
         session,
         start_at=start_at,

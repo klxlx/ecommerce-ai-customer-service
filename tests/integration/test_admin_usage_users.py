@@ -133,6 +133,7 @@ async def test_usage_users_aggregates_and_orders_by_cost(db_session, client):
     assert response.json() == [
         {
             "user_id": user_b.id,
+            "username": "usage-users-b",
             "calls": 1,
             "input_tokens": 100,
             "output_tokens": 10,
@@ -142,6 +143,7 @@ async def test_usage_users_aggregates_and_orders_by_cost(db_session, client):
         },
         {
             "user_id": user_a.id,
+            "username": "usage-users-a",
             "calls": 1,
             "input_tokens": 40,
             "output_tokens": 4,
@@ -151,6 +153,7 @@ async def test_usage_users_aggregates_and_orders_by_cost(db_session, client):
         },
         {
             "user_id": user_c.id,
+            "username": "usage-users-c",
             "calls": 1,
             "input_tokens": 7,
             "output_tokens": 3,
@@ -159,3 +162,17 @@ async def test_usage_users_aggregates_and_orders_by_cost(db_session, client):
             "unpriced_calls": 1,
         },
     ]
+
+
+@pytest.mark.anyio
+async def test_usage_users_returns_empty_list(db_session, client):
+    await create_user(db_session, "usage-users-empty-admin", role="admin")
+    token = await _login(client, "usage-users-empty-admin")
+
+    response = await client.get(
+        "/api/admin/usage/users",
+        headers=_auth(token),
+    )
+
+    assert response.status_code == 200
+    assert response.json() == []

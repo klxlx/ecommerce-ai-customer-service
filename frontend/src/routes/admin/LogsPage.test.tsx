@@ -305,6 +305,7 @@ describe("LogsPage", () => {
     mockedListUserUsage.mockResolvedValue([
       {
         user_id: 7,
+        username: "demo-user",
         calls: 4,
         input_tokens: 300,
         output_tokens: 30,
@@ -324,7 +325,7 @@ describe("LogsPage", () => {
 
     await userEvent.click(userTab);
 
-    const user = await screen.findByText("user #7", { selector: "td" });
+    const user = await screen.findByText("demo-user", { selector: "td" });
     const row = user.closest("tr");
     if (row === null) {
       throw new Error("usage user is not inside a table row");
@@ -336,6 +337,19 @@ describe("LogsPage", () => {
       start_at: expect.any(String),
       end_at: expect.any(String),
     });
+  });
+
+  it("shows the per-user empty state", async () => {
+    mockedListUserUsage.mockResolvedValue([]);
+    renderWithProviders(<LogsPage />);
+    await screen.findByText("知识检索");
+    await userEvent.click(screen.getByRole("button", { name: "总消耗" }));
+    await userEvent.click(screen.getByRole("tab", { name: "按用户" }));
+
+    await waitFor(() => expect(mockedListUserUsage).toHaveBeenCalledTimes(1));
+    expect(
+      await screen.findByText("该时间段没有用量记录"),
+    ).toBeInTheDocument();
   });
 
   it("requests the usage endpoint again when the date range changes", async () => {

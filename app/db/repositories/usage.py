@@ -14,7 +14,7 @@ from sqlalchemy import Date, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
-from app.db.models import Conversation, ModelUsageRecord
+from app.db.models import Conversation, ModelUsageRecord, User
 
 MICROS_PER_CNY = 1_000_000
 MICROS_PER_1K_TOKENS = 1_000
@@ -252,18 +252,27 @@ async def aggregate_by_user(
     end_at: datetime | None = None,
 ) -> list[dict[str, Any]]:
     """Aggregate usage per user, ordered by cost descending with NULL last."""
-    statement = select(
-        Conversation.user_id,
-        *_aggregate_columns(),
-    ).join(Conversation, Conversation.id == ModelUsageRecord.conversation_id)
+    statement = (
+        select(
+            Conversation.user_id,
+            User.username,
+            *_aggregate_columns(),
+        )
+        .join(Conversation, Conversation.id == ModelUsageRecord.conversation_id)
+        .join(User, User.id == Conversation.user_id)
+    )
     if start_at is not None:
         statement = statement.where(ModelUsageRecord.created_at >= start_at)
     if end_at is not None:
         statement = statement.where(ModelUsageRecord.created_at <= end_at)
-    statement = statement.group_by(Conversation.user_id)
+    statement = statement.group_by(Conversation.user_id, User.username)
     rows = (await session.execute(statement)).mappings().all()
     aggregates = [
-        {"user_id": int(row["user_id"]), **_normalize_aggregate(row)}
+        {
+            "user_id": int(row["user_id"]),
+            "username": row["username"],
+            **_normalize_aggregate(row),
+        }
         for row in rows
     ]
     return sorted(

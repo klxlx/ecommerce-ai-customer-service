@@ -606,7 +606,7 @@ function TotalUsageModal({
                         <tr key={key}>
                           <td>
                             {isUserUsage(row)
-                              ? `user #${row.user_id}`
+                              ? row.username || `user #${row.user_id}`
                               : `conversation #${row.conversation_id}`}
                           </td>
                           <td>{row.calls}</td>
