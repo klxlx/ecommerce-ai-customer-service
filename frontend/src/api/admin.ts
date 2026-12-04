@@ -218,7 +218,27 @@ export interface OperationalLogItem {
   has_handoff: boolean;
   handoff_reason: string | null;
   run_status: RunStatus;
+  usage_calls: number | null;
+  usage_input_tokens: number | null;
+  usage_output_tokens: number | null;
+  usage_cost_micros: number | null;
+  usage_unpriced_calls: number | null;
   created_at: string;
+}
+
+export interface ConversationUsage {
+  conversation_id: number;
+  calls: number;
+  input_tokens: number;
+  output_tokens: number;
+  cost_micros: number | null;
+  missing_calls: number;
+  unpriced_calls: number;
+}
+
+export interface ConversationUsageQuery {
+  start_at?: string;
+  end_at?: string;
 }
 
 export interface OperationalLogPage {
@@ -364,5 +384,17 @@ export async function listLogs(
   const search = params.toString();
   return apiFetch<OperationalLogPage>(
     `/api/admin/logs${search ? `?${search}` : ""}`,
+  );
+}
+
+export async function listConversationUsage(
+  query: ConversationUsageQuery = {},
+): Promise<ConversationUsage[]> {
+  const params = new URLSearchParams();
+  if (query.start_at) params.set("start_at", query.start_at);
+  if (query.end_at) params.set("end_at", query.end_at);
+  const search = params.toString();
+  return apiFetch<ConversationUsage[]>(
+    `/api/admin/usage/conversations${search ? `?${search}` : ""}`,
   );
 }

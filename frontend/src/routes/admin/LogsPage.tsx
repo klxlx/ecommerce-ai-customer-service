@@ -1,9 +1,18 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, RotateCcw, Search } from "lucide-react";
 import {
+  ChevronLeft,
+  ChevronRight,
+  RotateCcw,
+  Search,
+  Wallet,
+  X,
+} from "lucide-react";
+import {
+  listConversationUsage,
   listLogs,
   type AfterSaleStatus,
+  type ConversationUsage,
   type OperationalLogItem,
   type OperationalLogQuery,
   type RetrievalResult,
@@ -82,9 +91,25 @@ const HANDOFF_REASON_LABELS: Record<string, string> = {
 export function LogsPage() {
   const [filters, setFilters] = useState<FilterForm>(EMPTY_FILTERS);
   const [query, setQuery] = useState<OperationalLogQuery>(DEFAULT_QUERY);
+  const [usageOpen, setUsageOpen] = useState(false);
+  const [usageStart, setUsageStart] = useState<string>(todayInputValue);
+  const [usageEnd, setUsageEnd] = useState<string>(todayInputValue);
   const { data, isLoading, error } = useQuery({
     queryKey: ["admin", "logs", query],
     queryFn: () => listLogs(query),
+  });
+  const {
+    data: usageData,
+    isLoading: usageLoading,
+    error: usageError,
+  } = useQuery({
+    queryKey: ["admin", "usage", "conversations", usageStart, usageEnd],
+    queryFn: () =>
+      listConversationUsage({
+        start_at: localDayStartIso(usageStart),
+        end_at: localDayEndIso(usageEnd),
+      }),
+    enabled: usageOpen,
   });
 
   function update<K extends keyof FilterForm>(
@@ -144,6 +169,14 @@ export function LogsPage() {
             查看意图、工具、检索、售后阈值与人工转接的运行结果。
           </p>
         </div>
+        <button
+          className="btn btn-secondary"
+          type="button"
+          onClick={() => setUsageOpen(true)}
+        >
+          <Wallet size={15} />
+          总消耗
+        </button>
       </div>
 
       <form
@@ -314,13 +347,14 @@ export function LogsPage() {
             <table className="data-table logs-table">
               <thead>
                 <tr>
-                  <th>运行</th>
-                  <th>时间</th>
-                  <th>检索</th>
-                  <th>售后与阈值</th>
-                  <th>转接</th>
-                  <th>状态</th>
-                  <th>用户 / 会话</th>
+                  <th style={{ width: 108 }}>运行</th>
+                  <th style={{ width: 156 }}>时间</th>
+                  <th style={{ width: 260 }}>检索</th>
+                  <th style={{ width: 116 }}>成本</th>
+                  <th style={{ width: 220 }}>售后与阈值</th>
+                  <th style={{ width: 136 }}>转接</th>
+                  <th style={{ width: 88 }}>状态</th>
+                  <th style={{ width: 150 }}>用户 / 会话</th>
                 </tr>
               </thead>
               <tbody>
@@ -372,6 +406,155 @@ export function LogsPage() {
           </div>
         </>
       )}
+
+      {usageOpen && (
+        <TotalUsageModal
+          startDate={usageStart}
+          endDate={usageEnd}
+          onStartDateChange={setUsageStart}
+          onEndDateChange={setUsageEnd}
+          onClose={() => setUsageOpen(false)}
+          rows={usageData ?? []}
+          isLoading={usageLoading}
+          error={usageError}
+        />
+      )}
+    </div>
+  );
+}
+
+function TotalUsageModal({
+  startDate,
+  endDate,
+  onStartDateChange,
+  onEndDateChange,
+  onClose,
+  rows,
+  isLoading,
+  error,
+}: {
+  startDate: string;
+  endDate: string;
+  onStartDateChange: (value: string) => void;
+  onEndDateChange: (value: string) => void;
+  onClose: () => void;
+  rows: ConversationUsage[];
+  isLoading: boolean;
+  error: unknown;
+}) {
+  const visibleRows = rows.slice(0, 50);
+  let costTotal: number | null = null;
+  const totals = rows.reduce(
+    (current, row) => {
+      current.calls += row.calls;
+      current.input_tokens += row.input_tokens;
+      current.output_tokens += row.output_tokens;
+      current.unpriced_calls += row.unpriced_calls;
+      if (row.cost_micros !== null) {
+        costTotal = (costTotal ?? 0) + row.cost_micros;
+      }
+      return current;
+    },
+    {
+      calls: 0,
+      input_tokens: 0,
+      output_tokens: 0,
+      unpriced_calls: 0,
+    },
+  );
+
+  return (
+    <div className="modal-backdrop" role="presentation">
+      <div
+        className="return-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="usage-modal-title"
+      >
+        <div className="return-modal-header">
+          <div>
+            <h2 id="usage-modal-title">总消耗</h2>
+            <p>按会话汇总所选日期范围内的模型调用与已定价成本。</p>
+          </div>
+          <button
+            className="btn btn-ghost"
+            type="button"
+            aria-label="关闭总消耗"
+            onClick={onClose}
+          >
+            <X size={16} />
+          </button>
+        </div>
+        <div className="return-modal-body">
+          <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
+            <FilterInput
+              label="开始日期"
+              type="date"
+              value={startDate}
+              onChange={onStartDateChange}
+            />
+            <FilterInput
+              label="结束日期"
+              type="date"
+              value={endDate}
+              onChange={onEndDateChange}
+            />
+          </div>
+
+          {isLoading && (
+            <div className="state-box">
+              <div className="spinner" />
+            </div>
+          )}
+          {Boolean(error) && <div className="state-box">总消耗加载失败</div>}
+          {!isLoading && !error && rows.length === 0 && (
+            <div className="state-box">该时间段没有用量记录</div>
+          )}
+          {!isLoading && !error && rows.length > 0 && (
+            <>
+              {rows.length > 50 && (
+                <div className="logs-muted">
+                  仅显示前 50 行，共 {rows.length} 行；合计为全部行
+                </div>
+              )}
+              <div className="logs-table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>会话</th>
+                      <th>调用数</th>
+                      <th>输入</th>
+                      <th>输出</th>
+                      <th>成本（元）</th>
+                      <th>未定价</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {visibleRows.map((row) => (
+                      <tr key={row.conversation_id}>
+                        <td>conversation #{row.conversation_id}</td>
+                        <td>{row.calls}</td>
+                        <td>{row.input_tokens}</td>
+                        <td>{row.output_tokens}</td>
+                        <td>{formatCnyValue(row.cost_micros)}</td>
+                        <td>{row.unpriced_calls}</td>
+                      </tr>
+                    ))}
+                    <tr>
+                      <td>合计</td>
+                      <td>{totals.calls}</td>
+                      <td>{totals.input_tokens}</td>
+                      <td>{totals.output_tokens}</td>
+                      <td>{formatCnyValue(costTotal)}</td>
+                      <td>{totals.unpriced_calls}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
@@ -416,7 +599,7 @@ function FilterInput({
   onChange,
 }: {
   label: string;
-  type: "number" | "datetime-local";
+  type: "number" | "datetime-local" | "date";
   min?: number;
   value: string;
   onChange: (value: string) => void;
@@ -465,6 +648,9 @@ function LogRow({ item }: { item: OperationalLogItem }) {
           </ul>
         )}
       </td>
+      <td data-label="成本">
+        <LogCost item={item} />
+      </td>
       <td data-label="售后与阈值">
         <div>
           {item.after_sale_status
@@ -489,6 +675,59 @@ function LogRow({ item }: { item: OperationalLogItem }) {
       </td>
     </tr>
   );
+}
+
+function LogCost({ item }: { item: OperationalLogItem }) {
+  if (item.usage_calls == null) {
+    return <span className="logs-muted">—</span>;
+  }
+  const unpriced = item.usage_unpriced_calls ?? 0;
+  const suffix = unpriced > 0 ? "*" : "";
+  const title = unpriced > 0 ? `含 ${unpriced} 次未定价调用` : undefined;
+  return (
+    <span className="logs-cost" title={title}>
+      {formatCnyOrDash(item.usage_cost_micros)}
+      {suffix}
+    </span>
+  );
+}
+
+function formatCnyOrDash(costMicros: number | null): string {
+  if (costMicros === null) return "—";
+  return `${formatCnyValue(costMicros)} 元`;
+}
+
+function formatCnyValue(costMicros: number | null): string {
+  if (costMicros === null) return "—";
+  return (costMicros / 1_000_000).toFixed(4);
+}
+
+function todayInputValue(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(
+    now.getDate(),
+  )}`;
+}
+
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+function localDayStartIso(value: string): string | undefined {
+  return localDayBoundaryIso(value, "00:00:00.000");
+}
+
+function localDayEndIso(value: string): string | undefined {
+  return localDayBoundaryIso(value, "23:59:59.999");
+}
+
+function localDayBoundaryIso(
+  value: string,
+  time: string,
+): string | undefined {
+  if (!value) return undefined;
+  const date = new Date(`${value}T${time}`);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
 function ThresholdEvidence({ item }: { item: OperationalLogItem }) {
