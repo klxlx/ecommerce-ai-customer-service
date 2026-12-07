@@ -111,12 +111,13 @@ Docker Compose 部署时可用它做容器健康检查。
 - **Tool 故障：服务降级（已实现）**
 连接层失败统一为“查询服务不可用”并转人工；检索按 `rerank → 向量 → FAQ / 关键词` 逐级降级；仍失败走安全话术 + 工单，并补备用数据源。
 - **任务中断：断点回复**
-回合级 checkpoint + 幂等键，支持断点续跑与事件回放，前端按最后事件恢复。
+回合级 checkpoint + 幂等键，支持断点续跑与事件回放，前端按最后事件恢复。方案见 [断点续跑与事件回放](docs/断点续跑与事件回放方案.md)，当前未排期。
 
 ## 验证与证据
 
 - 检索降级与工具降级矩阵：[docs/retrieval_degradation_matrix.md](docs/retrieval_degradation_matrix.md)
 - 哨兵确定性兜底 before/after 评测：[docs/sentinel_eval_before_after.md](docs/sentinel_eval_before_after.md)
+- 本周交付与测试数据：[docs/项目进展_2026-12.md](docs/项目进展_2026-12.md)
 - 回归命令：后端 `pytest -q`，前端 `cd frontend && npm test`；两者均以 `0 failed` 为准，本文不写死通过用例数。
 
 ## 文档导航
@@ -127,4 +128,6 @@ Docker Compose 部署时可用它做容器健康检查。
 - [上下文工程实现说明](docs/上下文工程实现说明.md)：Context Pack 的组装、预算与 trace。
 - [模型用量与成本口径](docs/模型用量与成本口径.md)：落表结构、单价快照、整数微元与聚合口径。
 - [证据索引](docs/证据索引.md)：哨兵、降级与 C6 用量的可复核证据路径。
+- [项目进展（2026-12）](docs/项目进展_2026-12.md)：本周交付、测试数据与未完成项。
+- [断点续跑与事件回放](docs/断点续跑与事件回放方案.md)：C4 的升级方向、重要性与成本边界。
 - [系统优化方案](docs/系统优化方案.md)：已完成改造与后续方向。
